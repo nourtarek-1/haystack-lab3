@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -13,40 +12,72 @@ import (
 	"haystack/directory/internal/photos"
 )
 
-const maxUpload = 32 << 20 // 32 MB
+// replicaSet is where every new photo is stored. Later this can come from haystack.env.
+var replicaSet = []string{"store1", "store2"}
 
 type API struct {
-	up   *photos.Uploader
+	repo *photos.Repo
 	look *photos.Lookup
 	pool *pgxpool.Pool
 }
 
-func New(up *photos.Uploader, look *photos.Lookup, pool *pgxpool.Pool) *API {
-	return &API{up: up, look: look, pool: pool}
+func New(repo *photos.Repo, look *photos.Lookup, pool *pgxpool.Pool) *API {
+	return &API{repo: repo, look: look, pool: pool}
 }
 
 func (a *API) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /internal/photos", a.upload)
+	mux.HandleFunc("POST /internal/photos/assign", a.assign)
+	mux.HandleFunc("POST /internal/photos/{id}/commit", a.commit)
 	mux.HandleFunc("GET /internal/photos/{id}", a.lookup)
 	mux.HandleFunc("DELETE /internal/photos/{id}", a.remove)
 	mux.HandleFunc("GET /healthz", a.healthz)
 	return mux
 }
 
-func (a *API) upload(w http.ResponseWriter, r *http.Request) {
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxUpload))
+// assign reserves an ID and picks the stores. The ID stays pending until commit.
+func (a *API) assign(w http.ResponseWriter, r *http.Request) {
+	id, err := a.repo.ReserveID(r.Context())
 	if err != nil {
-		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		log.Printf("assign: %v", err)
+		http.Error(w, "assign failed", http.StatusInternalServerError)
 		return
 	}
-	id, err := a.up.Upload(r.Context(), data)
-	if err != nil {
-		log.Printf("upload: %v", err)
-		http.Error(w, "upload failed", http.StatusInternalServerError)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":       strconv.FormatInt(id, 10),
+		"replicas": replicaSet,
+	})
+}
+
+type commitRequest struct {
+	ReplicaA string `json:"replica_a"`
+	ReplicaB string `json:"replica_b"`
+}
+
+// commit records the photo once the caller has written both copies.
+func (a *API) commit(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"id": strconv.FormatInt(id, 10)})
+	var req commitRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ReplicaA == "" || req.ReplicaB == "" {
+		http.Error(w, "need replica_a and replica_b", http.StatusBadRequest)
+		return
+	}
+
+	err := a.repo.Commit(r.Context(), id, req.ReplicaA, req.ReplicaB)
+	switch {
+	case errors.Is(err, photos.ErrNotAssigned):
+		http.Error(w, "id was never assigned", http.StatusBadRequest)
+	case errors.Is(err, photos.ErrAlreadyCommitted):
+		http.Error(w, "already committed", http.StatusConflict)
+	case err != nil:
+		log.Printf("commit %d: %v", id, err)
+		http.Error(w, "commit failed", http.StatusInternalServerError)
+	default:
+		w.WriteHeader(http.StatusCreated)
+	}
 }
 
 func (a *API) lookup(w http.ResponseWriter, r *http.Request) {
