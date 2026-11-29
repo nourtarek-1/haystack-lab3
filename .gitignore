@@ -2,3 +2,6 @@
 *.test
 *.out
 /data/
+
+# Test script output
+result.json
