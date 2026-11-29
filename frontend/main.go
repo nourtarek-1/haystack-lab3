@@ -467,9 +467,20 @@ func fetchFromStores(r *http.Request, stores []string, id, size string) ([]byte,
 	return nil, errors.New("no store available")
 }
 
-// writeToStore sends the photo to one store.
+// writeToStore sends both sizes of the photo to one store.
 func writeToStore(r *http.Request, store, id string, data []byte) error {
-	url := fmt.Sprintf("%s/needles/%s", store, id)
+	for _, size := range []string{"thumb", "full"} {
+		if err := writeSize(r, store, id, size, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeSize sends one size of the photo to one store.
+// The store keeps each size as its own needle: PUT /needles/{id}?size=thumb|full
+func writeSize(r *http.Request, store, id, size string, data []byte) error {
+	url := fmt.Sprintf("%s/needles/%s?size=%s", store, id, size)
 	req, err := http.NewRequestWithContext(r.Context(), "PUT", url, bytes.NewReader(data))
 	if err != nil {
 		return err
