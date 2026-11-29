@@ -121,9 +121,9 @@ type server struct {
 func newServer(cfg config) *server {
 	rdb := redis.NewClient(&redis.Options{
 		Addr:         cfg.cacheAddr,
-		DialTimeout:  200 * time.Second,
-		ReadTimeout:  200 * time.Second,
-		WriteTimeout: 200 * time.Second,
+		DialTimeout:  200 * time.Millisecond,
+		ReadTimeout:  200 * time.Millisecond,
+		WriteTimeout: 200 * time.Millisecond,
 		MaxRetries:   -1, // fail fast on connection errors, no retries
 	})
 	return &server{cfg: cfg, rdb: rdb}
