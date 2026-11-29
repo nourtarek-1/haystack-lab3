@@ -1,4 +1,76 @@
 services:
+  # In-memory stand-in until the real directory (./directory) has the
+  # assign/commit endpoints. To switch back: build: ./directory, add
+  # env_file: [haystack.env] and depends_on directory-db + directory-cache.
+  directory:
+    build: ./fakedirectory
+    container_name: directory
+    environment:
+      - STORES=store1,store2
+    networks:
+      - haystack_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  # Public entry point for now; NGINX will take over port 8080 later.
+  frontend:
+    build: ./frontend
+    container_name: frontend
+    ports: ["8080:8080"]
+    networks:
+      - haystack_net
+    environment:
+      - CACHE_ADDR=cache1:6379
+      - DIRECTORY_URL=http://directory:8081
+      - STORE_URLS=http://store1:8080,http://store2:8080
+      - CACHE_TTL=10m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    depends_on:
+      cache1:
+        condition: service_healthy
+      directory:
+        condition: service_healthy
+
+  cache1:
+    image: valkey/valkey:8-alpine
+    container_name: cache1
+    networks:
+      - haystack_net
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 3s
+      retries: 10
+
+  # Stand-in stores (in memory) until Member 3's volume store is ready.
+  store1:
+    build: ./fakestore
+    container_name: store1
+    environment: [STORE_ID=store1]
+    networks:
+      - haystack_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 3s
+      retries: 10
+
+  store2:
+    build: ./fakestore
+    container_name: store2
+    environment: [STORE_ID=store2]
+    networks:
+      - haystack_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 3s
+      retries: 10
+      
   directory-db:
     image: postgres:16
     container_name: directory-db

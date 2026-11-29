@@ -1,0 +1,94 @@
+# Prometheus
+
+Prometheus **collects and stores metrics over time** for go-haystack. Every few seconds it
+visits each service's `/metrics` endpoint (this is called **scraping**) and saves every value
+with a timestamp. Grafana then reads this history to draw graphs.
+
+```
+frontend /metrics ◀──┐
+store1   /metrics ◀──┼── scrape every 5 s ── Prometheus :9090 ◀── queries ── Grafana :3000
+store2   /metrics ◀──┘                        (keeps the history)
+```
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `prometheus.yml` | Scrape configuration: how often, and which containers to scrape |
+
+The file is mounted read-only into the container at `/etc/prometheus/prometheus.yml`
+(see the `prometheus` service in `docker-compose.yml`).
+
+## Configuration
+
+```yaml
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: frontend
+    static_configs:
+      - targets: ["frontend:8080"]
+
+  - job_name: stores
+    static_configs:
+      - targets: ["store1:8080", "store2:8080"]
+```
+
+- **`scrape_interval`**: how often metrics are collected. 5 s gives smooth graphs for short tests.
+- **`targets`**: `container_name:port`. Prometheus calls `http://<target>/metrics` and resolves
+  the names through Docker's DNS on `haystack_net`.
+- **`job_name`**: becomes a `job` label on every metric, so you can filter by service.
+
+To scrape a new service (for example the directory), add another job and restart Prometheus.
+
+## Metrics we collect
+
+| Metric | From | Type | Meaning |
+|---|---|---|---|
+| `haystack_cache_hits_total` | frontend | counter | Reads served from the cache |
+| `haystack_cache_misses_total` | frontend | counter | Reads that missed the cache |
+| `haystack_requests_total` | frontend | counter | Read requests received |
+| `haystack_read_latency_seconds` | frontend | histogram | Time to serve a read |
+| `haystack_write_latency_seconds` | frontend | histogram | Time to serve an upload |
+| `haystack_store_disk_reads_total` | stores | counter | Disk reads done by a store *(planned)* |
+
+**Counters only go up.** To get "per second" values, queries use `rate(...)`.
+**Histograms** are stored as buckets (`_bucket`), plus `_sum` and `_count`; percentiles
+such as p99 are computed from the buckets.
+
+## Using it
+
+```bash
+docker compose up -d --wait prometheus
+```
+
+- **http://localhost:9090/targets** — every target should be **UP**. A target is **DOWN** if the
+  container is stopped or has no `/metrics` endpoint yet.
+- **http://localhost:9090/graph** — run a query and see the result as a table or graph.
+
+Restart after editing `prometheus.yml`:
+
+```bash
+docker compose restart prometheus
+```
+
+## Useful queries (PromQL)
+
+| Question | Query |
+|---|---|
+| Cache hit rate (0–1) | `rate(haystack_cache_hits_total[1m]) / (rate(haystack_cache_hits_total[1m]) + rate(haystack_cache_misses_total[1m]))` |
+| Median read latency | `histogram_quantile(0.5, sum by (le) (rate(haystack_read_latency_seconds_bucket[1m])))` |
+| p99 read latency | `histogram_quantile(0.99, sum by (le) (rate(haystack_read_latency_seconds_bucket[1m])))` |
+| Reads per second | `rate(haystack_read_latency_seconds_count[1m])` |
+| Average read latency | `rate(haystack_read_latency_seconds_sum[1m]) / rate(haystack_read_latency_seconds_count[1m])` |
+| Disk reads per photo read | `sum(rate(haystack_store_disk_reads_total[1m])) / sum(rate(haystack_read_latency_seconds_count[1m]))` |
+
+`[1m]` means "over the last minute", so a query needs about a minute of traffic before it
+shows a value.
+
+## Resource limits
+
+The container runs with `mem_limit: 256m` to help keep the whole system under the lab's
+4 GB RAM limit. Metric history lives inside the container and is lost when it is removed;
+that is fine for this lab.

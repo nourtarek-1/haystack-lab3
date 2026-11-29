@@ -1,0 +1,511 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/redis/go-redis/v9"
+)
+
+// ---------------------------------------------------------------------------
+// Constants & errors
+// ---------------------------------------------------------------------------
+
+const (
+	listenAddr      = ":8080"
+	defaultCacheTTL = 10 * time.Minute
+	maxUploadSize   = 10 << 20 // 10 MB
+)
+
+var errNotFound = errors.New("photo not found")
+
+// ---------------------------------------------------------------------------
+// Prometheus metrics
+// ---------------------------------------------------------------------------
+
+var (
+	requestsTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "haystack_requests_total",
+		Help: "The total number of requests",
+	})
+	cacheHitsTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "haystack_cache_hits_total",
+		Help: "The total number of cache hits",
+	})
+	cacheMissesTotal = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "haystack_cache_misses_total",
+		Help: "The total number of cache misses",
+	})
+	readLatency = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "haystack_read_latency_seconds",
+		Help:    "The latency of read operations in seconds",
+		Buckets: prometheus.DefBuckets,
+	})
+	writeLatency = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "haystack_write_latency_seconds",
+		Help:    "The latency of write operations in seconds",
+		Buckets: prometheus.DefBuckets,
+	})
+)
+
+// ---------------------------------------------------------------------------
+// HTTP clients (one per call type, each with its own timeout)
+// ---------------------------------------------------------------------------
+
+var (
+	dirClient    = &http.Client{Timeout: 1 * time.Second}
+	storeClient  = &http.Client{Timeout: 500 * time.Millisecond}
+	writeClient  = &http.Client{Timeout: 10 * time.Second}
+	healthClient = &http.Client{Timeout: 300 * time.Millisecond}
+)
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+type config struct {
+	cacheAddr string
+	cacheTTL  time.Duration
+	dirURL    string
+	stores    []string
+}
+
+// loadConfig reads all settings from environment variables and exits on error.
+func loadConfig() config {
+	cfg := config{
+		cacheAddr: mustEnv("CACHE_ADDR"),
+		cacheTTL:  defaultCacheTTL,
+		dirURL:    mustEnv("DIRECTORY_URL"),
+		stores:    strings.Split(mustEnv("STORE_URLS"), ","),
+	}
+
+	if v := os.Getenv("CACHE_TTL"); v != "" {
+		d, err := time.ParseDuration(v) // accepts "10m", "30s", "1h"
+		if err != nil {
+			log.Fatalf("invalid CACHE_TTL %q: %v", v, err)
+		}
+		cfg.cacheTTL = d
+	}
+	return cfg
+}
+
+func mustEnv(key string) string {
+	v := os.Getenv(key)
+	if v == "" {
+		log.Fatalf("%s environment variable is not set", key)
+	}
+	return v
+}
+
+// ---------------------------------------------------------------------------
+// Server & routes
+// ---------------------------------------------------------------------------
+
+type server struct {
+	cfg config
+	rdb *redis.Client
+}
+
+func newServer(cfg config) *server {
+	rdb := redis.NewClient(&redis.Options{
+		Addr:         cfg.cacheAddr,
+		DialTimeout:  200 * time.Second,
+		ReadTimeout:  200 * time.Second,
+		WriteTimeout: 200 * time.Second,
+		MaxRetries:   -1, // fail fast on connection errors, no retries
+	})
+	return &server{cfg: cfg, rdb: rdb}
+}
+
+func (s *server) routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.Handle("GET /metrics", promhttp.Handler())
+	mux.HandleFunc("GET /photos/{id}", s.handleGetPhoto)
+	mux.HandleFunc("POST /photos", s.handleUploadPhoto)
+	mux.HandleFunc("DELETE /photos/{id}", s.handleDeletePhoto)
+	return mux
+}
+
+func main() {
+	srv := newServer(loadConfig())
+
+	log.Printf("Starting server on %s", listenAddr)
+	log.Fatal(http.ListenAndServe(listenAddr, srv.routes())) // blocks forever
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+// handleHealthz reports healthy only if the directory and at least one store respond.
+func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	if !isHealthy(r.Context(), s.cfg.dirURL) {
+		http.Error(w, "directory unreachable", http.StatusServiceUnavailable)
+		return
+	}
+	if !anyStoreHealthy(r.Context(), s.cfg.stores) {
+		http.Error(w, "no store reachable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Write([]byte("ok"))
+}
+
+// handleGetPhoto serves a photo from the cache, falling back to the directory + stores.
+func (s *server) handleGetPhoto(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	requestsTotal.Inc()
+	defer func() { readLatency.Observe(time.Since(start).Seconds()) }()
+
+	id := r.PathValue("id")
+	size := r.URL.Query().Get("size")
+	if size == "" {
+		size = "full"
+	}
+	if size != "full" && size != "thumb" {
+		http.Error(w, "Invalid size parameter", http.StatusBadRequest)
+		return
+	}
+
+	key := cacheKey(id, size)
+
+	// Cache HIT
+	cached, err := s.rdb.Get(r.Context(), key).Bytes()
+	if err == nil {
+		cacheHitsTotal.Inc()
+		log.Printf("Cache hit for key: %s", key)
+		writePhoto(w, cached)
+		return
+	}
+
+	// Cache MISS
+	cacheMissesTotal.Inc()
+	if errors.Is(err, redis.Nil) {
+		log.Printf("Cache miss for key: %s", key)
+	} else {
+		log.Printf("Error retrieving from cache: %v", err)
+	}
+
+	replicas, err := lookupReplicas(r, s.cfg.dirURL, id)
+	if errors.Is(err, errNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "directory unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	data, err := fetchFromStores(r, replicas, id, size)
+	if errors.Is(err, errNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "stores unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Fill the cache for next time; ignore errors (cache may be down).
+	if err := s.rdb.Set(r.Context(), key, data, s.cfg.cacheTTL).Err(); err != nil {
+		log.Printf("cache set failed (ignored): %v", err)
+	}
+
+	writePhoto(w, data)
+}
+
+// handleUploadPhoto registers a new photo with the directory and writes it to every store.
+func (s *server) handleUploadPhoto(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	requestsTotal.Inc()
+	defer func() { writeLatency.Observe(time.Since(start).Seconds()) }()
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+	data, err := io.ReadAll(r.Body)
+	if err != nil || len(data) == 0 {
+		http.Error(w, "Failed to read request body or empty body", http.StatusBadRequest)
+		return
+	}
+
+		a, err := assignInDirectory(r, s.cfg.dirURL)
+	if err != nil {
+		log.Printf("assign failed: %v", err)
+		http.Error(w, "directory unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Paper: the web server writes to every physical volume; all must succeed.
+	for _, name := range a.Replicas {
+		if err := writeToStore(r, storeURL(name), a.ID, data); err != nil {
+			log.Printf("write to %s failed: %v", name, err)
+			http.Error(w, "store write failed", http.StatusServiceUnavailable)
+			return // not committed, so no reference to missing bytes
+		}
+	}
+
+	if err := commitInDirectory(r, s.cfg.dirURL, a); err != nil {
+		log.Printf("commit %s failed: %v", a.ID, err)
+		http.Error(w, "directory commit failed", http.StatusServiceUnavailable)
+		return
+	}
+	id := a.ID
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(map[string]string{"id": id})
+}
+
+// handleDeletePhoto marks the photo deleted in the directory, removes it from
+// the stores and evicts it from the cache.
+func (s *server) handleDeletePhoto(w http.ResponseWriter, r *http.Request) {
+	requestsTotal.Inc()
+	id := r.PathValue("id")
+
+	// Look up replicas before deleting, so we know which stores to tombstone.
+	replicas, _ := lookupReplicas(r, s.cfg.dirURL, id)
+
+	if err := deleteInDirectory(r, s.cfg.dirURL, id); err != nil {
+		if errors.Is(err, errNotFound) {
+			http.NotFound(w, r)
+			return
+		}
+		http.Error(w, "directory unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	// Evict both sizes from the cache.
+	for _, size := range []string{"full", "thumb"} {
+		if err := s.rdb.Del(r.Context(), cacheKey(id, size)).Err(); err != nil {
+			log.Printf("Failed to evict from cache: %v", err)
+		}
+	}
+
+	for _, store := range replicas {
+		if err := deleteFromStore(r, store, id); err != nil {
+			log.Printf("tombstone on %s failed (ignored): %v", store, err)
+		}
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+func cacheKey(id, size string) string { return "photo:" + id + ":" + size }
+
+func writePhoto(w http.ResponseWriter, data []byte) {
+	w.Header().Set("Content-Type", http.DetectContentType(data))
+	w.Write(data)
+}
+
+// storeURL turns a store name from the directory ("store1") into a URL.
+func storeURL(name string) string { return "http://" + name + ":8080" }
+
+// isHealthy reports whether baseURL/healthz answers 200 OK.
+func isHealthy(ctx context.Context, baseURL string) bool {
+	req, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := healthClient.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func anyStoreHealthy(ctx context.Context, stores []string) bool {
+	for _, s := range stores {
+		if isHealthy(ctx, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// Directory client
+// ---------------------------------------------------------------------------
+
+// lookupReplicas asks the directory where a photo lives.
+func lookupReplicas(r *http.Request, dir, id string) ([]string, error) {
+	req, _ := http.NewRequestWithContext(r.Context(), "GET", dir+"/internal/photos/"+id, nil)
+	resp, err := dirClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound { // unknown or deleted
+		return nil, errNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("directory returned %d", resp.StatusCode)
+	}
+
+	var loc struct {
+		ReplicaA string `json:"replica_a"`
+		ReplicaB string `json:"replica_b"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&loc); err != nil {
+		return nil, err
+	}
+	return []string{storeURL(loc.ReplicaA), storeURL(loc.ReplicaB)}, nil
+}
+
+// assignment is the directory's answer to "where should this photo go?"
+type assignment struct {
+	ID       string   `json:"id"`
+	Replicas []string `json:"replicas"` // store names, e.g. ["store1","store2"]
+}
+
+// assignInDirectory asks the directory for a new id and the stores to write to
+// (the paper's "request a write-enabled logical volume").
+func assignInDirectory(r *http.Request, dir string) (assignment, error) {
+	var a assignment
+	req, _ := http.NewRequestWithContext(r.Context(), "POST", dir+"/internal/photos/assign", nil)
+	resp, err := dirClient.Do(req)
+	if err != nil {
+		return a, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return a, fmt.Errorf("directory assign returned %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&a); err != nil {
+		return a, err
+	}
+	if len(a.Replicas) == 0 {
+		return a, errors.New("directory assigned no replicas")
+	}
+	return a, nil
+}
+
+// commitInDirectory records the photo once every replica has its bytes.
+// Until this succeeds, reads for this id return 404.
+func commitInDirectory(r *http.Request, dir string, a assignment) error {
+	body, _ := json.Marshal(map[string]string{
+		"replica_a": a.Replicas[0],
+		"replica_b": a.Replicas[len(a.Replicas)-1],
+	})
+	req, _ := http.NewRequestWithContext(r.Context(), "POST",
+		dir+"/internal/photos/"+a.ID+"/commit", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := dirClient.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("directory commit returned %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// deleteInDirectory marks the photo deleted. 404 means it never existed.
+func deleteInDirectory(r *http.Request, dir, id string) error {
+	req, _ := http.NewRequestWithContext(r.Context(), "DELETE", dir+"/internal/photos/"+id, nil)
+	resp, err := writeClient.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent:
+		return nil
+	case http.StatusNotFound:
+		return errNotFound
+	default:
+		return fmt.Errorf("directory returned %d", resp.StatusCode)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Store client
+// ---------------------------------------------------------------------------
+
+// fetchFromStores tries each store in order and returns the bytes from the
+// first store that has the photo. If a store is down or slow, it moves on.
+func fetchFromStores(r *http.Request, stores []string, id, size string) ([]byte, error) {
+	allNotFound := false
+	for _, store := range stores {
+		url := fmt.Sprintf("%s/needles/%s?size=%s", store, id, size)
+		req, _ := http.NewRequestWithContext(r.Context(), "GET", url, nil)
+
+		resp, err := storeClient.Do(req)
+		if err != nil { // store dead, unreachable or timed out
+			log.Printf("store %s failed: %v, trying next", store, err)
+			continue
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode == http.StatusOK && err == nil {
+			return body, nil
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			allNotFound = true
+		}
+	}
+	if allNotFound {
+		return nil, errNotFound
+	}
+	return nil, errors.New("no store available")
+}
+
+// writeToStore sends the photo to one store.
+func writeToStore(r *http.Request, store, id string, data []byte) error {
+	url := fmt.Sprintf("%s/needles/%s", store, id)
+	req, err := http.NewRequestWithContext(r.Context(), "PUT", url, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "image/png")
+
+	resp, err := writeClient.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("store %s returned %d", store, resp.StatusCode)
+	}
+	return nil
+}
+
+// deleteFromStore tombstones the photo on one store. 404 counts as success.
+func deleteFromStore(r *http.Request, store, id string) error {
+	url := fmt.Sprintf("%s/needles/%s", store, id)
+	req, err := http.NewRequestWithContext(r.Context(), "DELETE", url, nil)
+	if err != nil {
+		return err
+	}
+
+	resp, err := writeClient.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusNoContent, http.StatusNotFound:
+		return nil
+	default:
+		return fmt.Errorf("store %s returned %d", store, resp.StatusCode)
+	}
+}
