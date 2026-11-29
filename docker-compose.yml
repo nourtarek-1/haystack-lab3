@@ -1,12 +1,12 @@
 services:
-  # In-memory stand-in until the real directory (./directory) has the
-  # assign/commit endpoints. To switch back: build: ./directory, add
-  # env_file: [haystack.env] and depends_on directory-db + directory-cache.
+  # Directory: maps photo ids to their store replicas (PostgreSQL + Redis cache).
+  # ./fakedirectory is an in-memory stand-in with the same API, for local tests.
   directory:
-    build: ./fakedirectory
+    build: ./directory
     container_name: directory
-    environment:
-      - STORES=store1,store2
+    env_file:
+      - haystack.env
+    restart: on-failure
     networks:
       - haystack_net
     healthcheck:
@@ -14,6 +14,11 @@ services:
       interval: 3s
       timeout: 2s
       retries: 10
+    depends_on:
+      directory-db:
+        condition: service_healthy
+      directory-cache:
+        condition: service_healthy
 
   # Public entry point for now; NGINX will take over port 8080 later.
   frontend:
@@ -48,11 +53,13 @@ services:
       interval: 3s
       retries: 10
 
-  # Stand-in stores (in memory) until Member 3's volume store is ready.
+  # Photo stores: append-only volume file on each store's own Docker volume,
+  # so data survives restarts. ./fakestore is an in-memory stand-in for local tests.
   store1:
-    build: ./fakestore
+    build: .
     container_name: store1
-    environment: [STORE_ID=store1]
+    volumes:
+      - store1_data:/data
     networks:
       - haystack_net
     healthcheck:
@@ -61,16 +68,17 @@ services:
       retries: 10
 
   store2:
-    build: ./fakestore
+    build: .
     container_name: store2
-    environment: [STORE_ID=store2]
+    volumes:
+      - store2_data:/data
     networks:
       - haystack_net
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
       interval: 3s
       retries: 10
-      
+
   directory-db:
     image: postgres:16
     container_name: directory-db
@@ -99,6 +107,8 @@ services:
 
 volumes:
   directory-db-data:
+  store1_data:
+  store2_data:
 
 networks:
   haystack_net:
