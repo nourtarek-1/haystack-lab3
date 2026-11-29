@@ -1,0 +1,104 @@
+# Grafana
+
+Grafana **draws graphs** of go-haystack's metrics. It does not collect anything itself: it sends
+queries to Prometheus and shows the answers as dashboards.
+
+```
+Prometheus :9090  ◀── PromQL queries ──  Grafana :3000  ──▶  dashboards in your browser
+```
+
+## Open it
+
+```bash
+docker compose up -d --wait grafana
+```
+
+Go to **http://localhost:3000** → **Dashboards → Haystack**.
+
+No login is needed: anonymous access is enabled in `docker-compose.yml` for the demo
+(`GF_AUTH_ANONYMOUS_ENABLED=true`).
+
+## Files
+
+Everything is **provisioned**: Grafana loads its data source and dashboard from these files
+on startup, so no setup is done by hand and the dashboard is part of the repository.
+
+```
+grafana/
+└── provisioning/
+    ├── datasources/
+    │   └── prometheus.yml     connects Grafana to Prometheus
+    └── dashboards/
+        ├── dashboards.yml     tells Grafana to load dashboards from this folder
+        └── haystack.json      the Haystack dashboard
+```
+
+The `provisioning/` folder is mounted read-only at `/etc/grafana/provisioning`.
+
+### `datasources/prometheus.yml`
+
+Points Grafana at `http://prometheus:9090` (the Prometheus container on `haystack_net`).
+Its `uid: prometheus` is how the dashboard panels refer to this data source.
+
+### `dashboards/dashboards.yml`
+
+A dashboard **provider**: Grafana checks the folder every 10 seconds and loads any `.json`
+dashboard it finds.
+
+### `dashboards/haystack.json`
+
+The dashboard, with four panels:
+
+| Panel | Shows | Query |
+|---|---|---|
+| Cache hit rate | Share of reads served from the cache (0–100%) | hits ÷ (hits + misses), per second |
+| Read latency (p50 / p99) | Median and 99th-percentile read time | `histogram_quantile` on `haystack_read_latency_seconds_bucket` |
+| Reads per second | Cache hits vs misses per second | `rate()` of the two counters |
+| Disk reads per photo read | Store disk reads divided by photo reads | needs `haystack_store_disk_reads_total` from the stores |
+
+The dashboard refreshes every 5 seconds and shows the last 15 minutes.
+
+## Generating traffic for the graphs
+
+Panels stay empty until there is traffic; queries use a 1-minute window, so lines appear
+about a minute after reads start.
+
+```bash
+for i in $(seq 1 20); do
+  curl -s -X POST -H "Content-Type: image/png" --data-binary @image.png http://localhost:8080/photos
+done > ids.txt
+
+for round in $(seq 1 60); do
+  grep -o '[0-9a-f]\{32\}' ids.txt | while read id; do
+    curl -s -o /dev/null "http://localhost:8080/photos/$id?size=thumb"
+  done
+  sleep 1
+done
+```
+
+Run `docker exec cache1 valkey-cli FLUSHALL` part-way through: the hit rate drops, misses and
+latency rise, then everything recovers as the cache warms up again.
+
+## Changing the dashboard
+
+1. Edit panels in the Grafana UI.
+2. **Share → Export → Save to file**, with *Export for sharing externally* turned off.
+3. Replace `provisioning/dashboards/haystack.json` with the exported file
+   (keep `"uid": "haystack"`).
+4. Grafana reloads it within 10 seconds, or run `docker compose restart grafana`.
+
+Changes made only in the UI are lost when the container is recreated, so always export them
+back to the file.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Panels say **No data** | Is there traffic? Is `frontend` **UP** at http://localhost:9090/targets? |
+| "Data source not found" | `datasources/prometheus.yml` must contain `uid: prometheus` |
+| Dashboard missing | `docker compose logs grafana` for provisioning errors; check the JSON is valid |
+| Disk-reads panel empty | Expected until the stores expose `haystack_store_disk_reads_total` |
+
+## Resource limits
+
+The container runs with `mem_limit: 256m` to help keep the whole system under 4 GB of RAM.

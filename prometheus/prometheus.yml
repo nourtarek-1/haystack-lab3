@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: frontend
+    static_configs:
+      - targets: ["frontend:8080"] # container name:port /metrics
+
+  - job_name: stores
+    static_configs:
+      - targets: ["store1:8080", "store2:8080"]
