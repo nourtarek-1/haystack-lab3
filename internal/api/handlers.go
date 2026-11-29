@@ -3,6 +3,7 @@
 package api
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -144,4 +145,46 @@ func (sv *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 func (sv *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("ok"))
+}
+
+// handleMetrics reports the store's counters in Prometheus text format: GET /metrics
+// The key number is haystack_store_disk_reads_per_read: disk operations per photo read.
+func (sv *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	st := sv.st.Stats()
+	size, _ := sv.st.VolumeSize()
+
+	perRead := 0.0
+	if st.Reads > 0 {
+		perRead = float64(st.DiskReads) / float64(st.Reads)
+	}
+
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	fmt.Fprintf(w, "# HELP haystack_store_reads_total Photo reads that went to the volume file.\n")
+	fmt.Fprintf(w, "# TYPE haystack_store_reads_total counter\n")
+	fmt.Fprintf(w, "haystack_store_reads_total %d\n", st.Reads)
+	fmt.Fprintf(w, "# HELP haystack_store_disk_reads_total Read operations on the volume file.\n")
+	fmt.Fprintf(w, "# TYPE haystack_store_disk_reads_total counter\n")
+	fmt.Fprintf(w, "haystack_store_disk_reads_total %d\n", st.DiskReads)
+	fmt.Fprintf(w, "# HELP haystack_store_disk_reads_per_read Disk operations per photo read since start.\n")
+	fmt.Fprintf(w, "# TYPE haystack_store_disk_reads_per_read gauge\n")
+	fmt.Fprintf(w, "haystack_store_disk_reads_per_read %g\n", perRead)
+	fmt.Fprintf(w, "# HELP haystack_store_compactions_total Compactions that finished.\n")
+	fmt.Fprintf(w, "# TYPE haystack_store_compactions_total counter\n")
+	fmt.Fprintf(w, "haystack_store_compactions_total %d\n", st.Compactions)
+	fmt.Fprintf(w, "# HELP haystack_store_volume_bytes Size of the volume file in bytes.\n")
+	fmt.Fprintf(w, "# TYPE haystack_store_volume_bytes gauge\n")
+	fmt.Fprintf(w, "haystack_store_volume_bytes %d\n", size)
+}
+
+// handleCompact copies the live photos into a new file and swaps it in: POST /internal/compact
+// Reads and writes keep working while it runs. The response shows the file size before and after.
+func (sv *Server) handleCompact(w http.ResponseWriter, r *http.Request) {
+	before, _ := sv.st.VolumeSize()
+	if err := sv.st.Compact(sv.st.Path() + ".compact"); err != nil {
+		http.Error(w, "compaction failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	after, _ := sv.st.VolumeSize()
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, "{\"before_bytes\":%d,\"after_bytes\":%d}\n", before, after)
 }

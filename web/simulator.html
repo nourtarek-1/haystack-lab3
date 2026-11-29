@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haystack · Live simulator</title>
+<style>
+  :root { --bg:#0a0e17; --card:#121826; --line:rgba(148,163,184,.16); --ink:#e6eaf2; --muted:#8a94a8; --accent:#7c8cff; --ok:#34d399; --bad:#fb7185; --warn:#fbbf24; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.55 system-ui, Segoe UI, Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  header { max-width:1200px; margin:0 auto; padding:28px 28px 8px; }
+  header h1 { margin:0 0 4px; font-size:26px; }
+  header p { margin:0; color:var(--muted); }
+  .bar { max-width:1200px; margin:0 auto; padding:14px 28px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  button { font:inherit; color:var(--ink); border:1px solid var(--line); background:rgba(255,255,255,.03); padding:8px 13px; border-radius:10px; cursor:pointer; }
+  button:hover { border-color:rgba(148,163,184,.4); background:rgba(255,255,255,.06); }
+  button.on { border-color:rgba(124,140,255,.55); background:rgba(124,140,255,.18); }
+  button.primary { background:linear-gradient(135deg,#7c8cff,#5b6cf0); border-color:transparent; color:#fff; }
+  button:disabled { opacity:.45; cursor:default; }
+  .spacer { flex:1; }
+  .wrap { max-width:1200px; margin:0 auto; padding:6px 28px 60px; display:grid; gap:18px; grid-template-columns: minmax(0,1.35fr) minmax(0,1fr); }
+  @media (max-width: 960px) { .wrap { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:18px; }
+  .card h2 { margin:0 0 10px; font-size:14px; letter-spacing:.4px; text-transform:uppercase; color:var(--accent); }
+  svg text { font-family: system-ui, Segoe UI, sans-serif; }
+  .node rect { fill:#0f1524; stroke-width:2; transition: stroke-width .2s, fill .2s; }
+  .node.hot rect { fill:#1a2340; stroke-width:4; }
+  .node .label { fill:var(--ink); font-size:13px; font-weight:600; text-anchor:middle; }
+  .node .sub { fill:var(--muted); font-size:11px; text-anchor:middle; }
+  .edge { stroke: rgba(148,163,184,.22); stroke-width:2; fill:none; }
+  .edge.dash { stroke-dasharray: 5 6; }
+  .now { font-size:13px; color:var(--muted); margin-bottom:6px; }
+  .title { font-size:19px; margin:0 0 6px; }
+  .detail { color:#c9d1df; min-height:48px; margin:0 0 12px; }
+  .progress { height:6px; background:rgba(148,163,184,.14); border-radius:6px; overflow:hidden; margin:10px 0 4px; }
+  .progress i { display:block; height:100%; width:0; background:linear-gradient(90deg,var(--accent),var(--ok)); transition:width .3s ease; }
+  .counter { font-size:12px; color:var(--muted); }
+  ol.log { list-style:none; margin:0; padding:0; max-height:440px; overflow:auto; display:grid; gap:6px; }
+  ol.log li { display:grid; grid-template-columns: 26px 1fr; gap:10px; padding:9px 10px; border:1px solid var(--line); border-radius:10px; background:rgba(255,255,255,.02); font-size:13.5px; }
+  ol.log li .n { width:26px; height:26px; border-radius:8px; display:grid; place-items:center; font-size:12px; font-weight:700; background:rgba(124,140,255,.2); color:#c7d2fe; }
+  ol.log li.bad .n { background:rgba(251,113,133,.2); color:#fecdd3; }
+  ol.log li.ok .n { background:rgba(52,211,153,.2); color:#a7f3d0; }
+  ol.log li small { color:var(--muted); display:block; }
+  .empty { color:var(--muted); font-size:13px; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--muted); margin-top:8px; }
+  .legend span::before { content:""; display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; vertical-align:-1px; background:var(--c); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Haystack live simulator</h1>
+  <p>Pick a scenario, then watch each call move through the system. Use <b>Next step</b> to go one at a time, or <b>Play</b> to run it all.</p>
+</header>
+
+<div class="bar" id="scenarios">
+  <button data-s="upload">Upload</button>
+  <button data-s="readmiss">Read (cache miss)</button>
+  <button data-s="readhit">Read (cache hit)</button>
+  <button data-s="delete">Delete</button>
+  <button data-s="failwrite">Failed write</button>
+  <button data-s="failover">Store down (failover)</button>
+  <button data-s="restart">Store restart and rebuild</button>
+  <button data-s="compact">Compaction</button>
+  <div class="spacer"></div>
+  <button id="next" class="primary">Next step</button>
+  <button id="play">Play</button>
+  <button id="reset">Reset</button>
+</div>
+
+<div class="wrap">
+  <div class="card">
+    <h2>System</h2>
+    <svg id="stage" viewBox="0 0 960 440" width="100%" role="img" aria-label="System diagram"></svg>
+    <div class="legend">
+      <span style="--c:#7c8cff">Browser</span>
+      <span style="--c:#34d399">Store</span>
+      <span style="--c:#fb7185">Directory and DB</span>
+      <span style="--c:#fbbf24">Cache</span>
+      <span style="--c:#fb7185">Failed call</span>
+    </div>
+  </div>
+
+  <div style="display:grid;gap:18px;align-content:start">
+    <div class="card">
+      <div class="now" id="scName">Choose a scenario above</div>
+      <h3 class="title" id="stepTitle">Nothing running</h3>
+      <p class="detail" id="stepDetail">Each step shows what is called, who handles it, and why it is needed.</p>
+      <div class="progress"><i id="bar"></i></div>
+      <div class="counter" id="counter"></div>
+    </div>
+    <div class="card">
+      <h2>Step log</h2>
+      <ol class="log" id="log"><li class="empty" style="display:block;border:0;background:none;padding:0">No steps yet.</li></ol>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  const NS = "http://www.w3.org/2000/svg";
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- diagram ----------
+  const nodes = {
+    browser:   { x: 90,  y: 220, label: "Browser",        sub: "web/index.html",   c: "#7c8cff" },
+    frontend:  { x: 270, y: 220, label: "Frontend :8080",  sub: "public API",       c: "#2dd4bf" },
+    cache:     { x: 270, y: 80,  label: "Cache (Valkey)",  sub: "photo:id:size",    c: "#fbbf24" },
+    directory: { x: 480, y: 220, label: "Directory :8081", sub: "id → replicas",    c: "#fb7185" },
+    db:        { x: 480, y: 380, label: "PostgreSQL",      sub: "photos, pending",  c: "#fb7185" },
+    store1:    { x: 690, y: 110, label: "store1",          sub: "index in memory",  c: "#34d399" },
+    store2:    { x: 690, y: 330, label: "store2",          sub: "index in memory",  c: "#34d399" },
+    disk:      { x: 860, y: 220, label: "Volume file",     sub: "/data/vol_1.dat",  c: "#94a3b8" },
+  };
+  const W = 150, H = 58;
+  const edges = [
+    ["browser", "frontend"], ["frontend", "cache"], ["frontend", "directory"],
+    ["directory", "db"], ["frontend", "store1"], ["frontend", "store2"],
+    ["store1", "disk"], ["store2", "disk"],
+  ];
+
+  const svg = $("stage");
+  function el(tag, attrs, parent) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    (parent || svg).appendChild(e);
+    return e;
+  }
+
+  function drawStatic() {
+    svg.innerHTML = "";
+    edges.forEach(([a, b]) => {
+      const A = nodes[a], B = nodes[b];
+      el("line", { x1: A.x, y1: A.y, x2: B.x, y2: B.y, class: "edge" + (a.startsWith("store") || b.startsWith("store") ? " dash" : "") });
+    });
+    for (const id in nodes) {
+      const n = nodes[id];
+      const g = el("g", { class: "node", "data-id": id });
+      el("rect", { x: n.x - W / 2, y: n.y - H / 2, width: W, height: H, rx: 12, stroke: n.c }, g);
+      el("text", { x: n.x, y: n.y - 2, class: "label" }, g).textContent = n.label;
+      el("text", { x: n.x, y: n.y + 16, class: "sub" }, g).textContent = n.sub;
+    }
+  }
+
+  const pulse = (id) => {
+    const g = svg.querySelector('[data-id="' + id + '"]');
+    if (!g) return;
+    g.classList.add("hot");
+    setTimeout(() => g.classList.remove("hot"), 650);
+  };
+
+  // Moves a dot from one node to another. A failed call stops halfway and turns red.
+  function travel(from, to, color, fail) {
+    return new Promise((resolve) => {
+      if (from === to) { pulse(from); setTimeout(resolve, 650); return; }
+      const A = nodes[from], B = nodes[to];
+      const dot = el("circle", { r: 8, fill: fail ? "#fb7185" : color, stroke: "#fff", "stroke-width": 1.5 });
+      const dur = 650, t0 = performance.now();
+      const stopAt = fail ? 0.55 : 1;
+      pulse(from);
+      function frame(t) {
+        const p = Math.min(1, (t - t0) / dur);
+        const q = Math.min(p, stopAt);
+        dot.setAttribute("cx", A.x + (B.x - A.x) * q);
+        dot.setAttribute("cy", A.y + (B.y - A.y) * q);
+        if (p < 1) { requestAnimationFrame(frame); return; }
+        if (fail) { pulse(to); setTimeout(() => { dot.remove(); resolve(); }, 350); }
+        else { pulse(to); dot.remove(); resolve(); }
+      }
+      requestAnimationFrame(frame);
+    });
+  }
+
+  // ---------- scenarios ----------
+  // [from, to, title, detail, options]
+  const S = {
+    upload: { name: "Upload a photo", steps: [
+      ["browser", "frontend", "POST /photos with the PNG", "The browser sends the raw image. The frontend accepts up to 10 MB."],
+      ["frontend", "frontend", "Make the thumbnail and full size", "Both sizes are made as WebP before any ID is used. A bad image is rejected here."],
+      ["frontend", "directory", "POST /internal/photos/assign", "Ask the directory for a new ID and the stores that will hold it."],
+      ["directory", "db", "Take the next ID, store it as pending", "The ID is reserved, but readers can't see it yet, so no half-written photo is served."],
+      ["directory", "frontend", "Reply: id 42, replicas store1 and store2", "The frontend now knows where to write."],
+      ["frontend", "store1", "PUT /needles/42 (thumb, then full)", "The first replica receives both sizes."],
+      ["store1", "disk", "Append the record to the volume file", "Header and bytes go at the end of the file, then are synced to disk. The index is updated after the write succeeds."],
+      ["frontend", "store2", "PUT /needles/42 (thumb, then full)", "The second replica receives the same bytes."],
+      ["store2", "disk", "Append the record to its own volume file", "Each store keeps its own file. Both copies now exist."],
+      ["frontend", "directory", "POST /internal/photos/42/commit", "Both copies are written, so the photo can be recorded."],
+      ["directory", "db", "Move 42 from pending to photos", "One transaction. From now on, reads for 42 succeed."],
+      ["frontend", "browser", "201 Created with id 42", "The upload is finished."],
+    ]},
+    readmiss: { name: "Read a photo, cache miss", steps: [
+      ["browser", "frontend", "GET /photos/42?size=full", "The browser asks for the full-size image."],
+      ["frontend", "cache", "GET photo:42:full", "Check the cache first. This is the cheapest path."],
+      ["cache", "frontend", "Miss: nothing stored for this key", "Nothing is cached yet, so go to the directory and stores."],
+      ["frontend", "directory", "GET /internal/photos/42", "Which stores hold photo 42?"],
+      ["directory", "frontend", "replica_a store1, replica_b store2", "Found, and not deleted."],
+      ["frontend", "store1", "GET /needles/42?size=full", "Try the first replica."],
+      ["store1", "disk", "Index says offset 2080: one disk read", "The index gives the exact position. The file is never scanned."],
+      ["disk", "store1", "Header and bytes, checksum checked", "The checksum confirms the data isn't corrupted."],
+      ["store1", "frontend", "200 OK with the bytes", "The frontend has the picture."],
+      ["frontend", "cache", "SET photo:42:full with a 10 minute TTL", "The next request for this photo will hit the cache."],
+      ["frontend", "browser", "200 OK, image/webp", "The browser shows the photo."],
+    ]},
+    readhit: { name: "Read a photo, cache hit", steps: [
+      ["browser", "frontend", "GET /photos/42?size=full", "The same request as before."],
+      ["frontend", "cache", "GET photo:42:full", "The key was stored by an earlier read."],
+      ["cache", "frontend", "Hit: bytes returned from memory", "No directory call, no store call, no disk read."],
+      ["frontend", "browser", "200 OK, image/webp", "The whole read took one cache lookup. The cache hit counter goes up on /metrics."],
+    ]},
+    delete: { name: "Delete a photo", steps: [
+      ["browser", "frontend", "DELETE /photos/42", "The user deletes photo 42."],
+      ["frontend", "directory", "GET /internal/photos/42", "Look up the replicas first, so we know which stores to tell."],
+      ["directory", "frontend", "replica_a store1, replica_b store2", "The replica list is saved for the store steps."],
+      ["frontend", "directory", "DELETE /internal/photos/42", "The directory marks the photo deleted first. From here, reads return 404."],
+      ["directory", "db", "Set deleted = true", "The change is in the database, so it survives a restart."],
+      ["frontend", "cache", "DEL photo:42:full and photo:42:thumb", "Both cached sizes are removed, so no stale bytes are served."],
+      ["frontend", "store1", "DELETE /needles/42 (tombstone)", "Each store is told. A store that is already empty counts as success."],
+      ["store1", "disk", "Set the deleted bit in the record", "The bit is written to the file first. After a restart the photo stays deleted."],
+      ["frontend", "store2", "DELETE /needles/42 (tombstone)", "Same for the second replica."],
+      ["store2", "disk", "Set the deleted bit in the record", "The bytes stay in the file until compaction reclaims the space."],
+      ["frontend", "browser", "204 No Content", "The delete is done."],
+    ]},
+    failwrite: { name: "Upload with one store failing", steps: [
+      ["browser", "frontend", "POST /photos with the PNG", "A normal upload starts."],
+      ["frontend", "directory", "POST /internal/photos/assign", "An ID and replicas are reserved."],
+      ["frontend", "store1", "PUT /needles/43 (thumb, then full)", "store1 is fine, so this write succeeds."],
+      ["store1", "disk", "Append the record", "The first copy is on disk."],
+      ["frontend", "store2", "PUT /needles/43 (thumb, then full)", "store2 is down, so this write fails.", { fail: true }],
+      ["frontend", "browser", "503 store write failed", "The commit never happens. Photo 43 stays pending, so no reader can see it and nothing points at missing bytes."],
+    ], bad: true },
+    failover: { name: "Read when store1 is down", steps: [
+      ["browser", "frontend", "GET /photos/42?size=full", "The browser asks for photo 42."],
+      ["frontend", "cache", "GET photo:42:full", "Check the cache."],
+      ["cache", "frontend", "Miss", "Go to the directory and stores."],
+      ["frontend", "directory", "GET /internal/photos/42", "Get the replicas."],
+      ["directory", "frontend", "replica_a store1, replica_b store2", "Two copies exist."],
+      ["frontend", "store1", "GET /needles/42 (no answer)", "store1 is down or too slow. The frontend waits only 500 ms, then moves on.", { fail: true }],
+      ["frontend", "store2", "GET /needles/42?size=full", "Try the next replica."],
+      ["store2", "disk", "Index lookup, one disk read", "store2 has its own copy of the file."],
+      ["store2", "frontend", "200 OK with the bytes", "The read still succeeds."],
+      ["frontend", "browser", "200 OK", "The user never noticed store1 was down."],
+    ], bad: true },
+    restart: { name: "Store restart and index rebuild", steps: [
+      ["store1", "store1", "Process starts with an empty index", "The index lives in memory, so it has to be rebuilt from the file."],
+      ["store1", "disk", "Read the record at offset 0", "Scanning starts at the first byte."],
+      ["disk", "store1", "Key 42, thumb, 2048 bytes, not deleted", "The header says how long the record is."],
+      ["store1", "store1", "index[42, thumb] = offset 0", "The index now knows where this photo starts."],
+      ["store1", "disk", "Read the next record at offset 2080", "Records follow one after another, so the next one starts right after."],
+      ["disk", "store1", "Key 42, full, 9000 bytes, not deleted", ""],
+      ["store1", "store1", "index[42, full] = offset 2080", ""],
+      ["store1", "disk", "Read the record at the end: cut off", "A crash in the middle of a write left this record incomplete.", { fail: true }],
+      ["store1", "disk", "Truncate the file back to the last good record", "The damaged bytes are removed, so new photos are written after good data."],
+      ["store1", "store1", "Index rebuilt. Serving requests.", "Deleted photos stay deleted, because their bit is in the file."],
+    ]},
+    compact: { name: "Compaction", steps: [
+      ["store1", "store1", "Create a new empty file and a new index", "Compaction runs in the background, so the store keeps serving."],
+      ["store1", "disk", "Read the record at offset 0", "Each step copies one record and takes the lock only briefly."],
+      ["disk", "store1", "Photo 42 thumb, live", ""],
+      ["store1", "store1", "The index still points here, so it is live", "Only live versions are copied. Old versions and deleted photos are skipped."],
+      ["store1", "disk", "Write the copy to the new file", "The new file's index records the new offset."],
+      ["store1", "disk", "Read the record at offset 2080", ""],
+      ["disk", "store1", "Photo 17 full, deleted", ""],
+      ["store1", "store1", "Deleted, so skip it", "Its space is not copied, so the new file is smaller."],
+      ["store1", "disk", "Swap: rename the new file over vol_1.dat", "One rename replaces the old file. Compaction is nearly invisible to readers."],
+      ["store1", "store1", "Reopen files and replace the index. Space reclaimed.", ""],
+    ]},
+  };
+
+  // ---------- state & UI ----------
+  let current = null, idx = 0, busy = false, auto = false, autoTimer = null;
+
+  function setScenario(key) {
+    stop();
+    current = S[key];
+    idx = 0;
+    document.querySelectorAll("#scenarios button[data-s]").forEach((b) => b.classList.toggle("on", b.dataset.s === key));
+    $("scName").textContent = current.name;
+    $("log").innerHTML = "";
+    drawStatic();
+    updateUI();
+  }
+
+  function updateUI() {
+    if (!current) return;
+    const total = current.steps.length;
+    const done = idx >= total;
+    const step = current.steps[Math.min(idx, total - 1)];
+    $("stepTitle").textContent = done ? "Finished" : step[2];
+    $("stepDetail").textContent = done ? "Press Reset to run it again or pick another scenario." : (step[3] || "");
+    $("bar").style.width = Math.round((idx / total) * 100) + "%";
+    $("counter").textContent = "Step " + Math.min(idx, total) + " of " + total;
+    $("next").disabled = done || busy;
+    $("play").textContent = auto ? "Pause" : "Play";
+    $("play").disabled = done && !auto;
+  }
+
+  function addLog(n, text, detail, cls) {
+    const list = $("log");
+    if (list.querySelector(".empty")) list.innerHTML = "";
+    const li = document.createElement("li");
+    if (cls) li.className = cls;
+    const num = document.createElement("span");
+    num.className = "n";
+    num.textContent = n;
+    const body = document.createElement("div");
+    const t = document.createElement("b");
+    t.textContent = text;
+    body.appendChild(t);
+    if (detail) {
+      const s = document.createElement("small");
+      s.textContent = detail;
+      body.appendChild(s);
+    }
+    li.append(num, body);
+    list.appendChild(li);
+    list.scrollTop = list.scrollHeight;
+  }
+
+  async function runStep() {
+    if (!current || busy || idx >= current.steps.length) return false;
+    busy = true;
+    updateUI();
+    const [from, to, title, detail, opt] = current.steps[idx];
+    const fail = !!(opt && opt.fail);
+    const bad = fail || (current.bad && false);
+    const color = nodes[from] ? nodes[from].c : "#fff";
+    addLog(idx + 1, title, detail, bad ? "bad" : "");
+    $("stepTitle").textContent = title;
+    $("stepDetail").textContent = detail || "";
+    await travel(from, to, color, fail);
+    idx++;
+    busy = false;
+    updateUI();
+    return true;
+  }
+
+  async function nextStep() {
+    const ok = await runStep();
+    if (!ok && current && idx >= current.steps.length) { stop(); addLog("✓", "Scenario complete", "", "ok"); updateUI(); }
+  }
+
+  function play() {
+    if (!current) { setScenario("upload"); }
+    if (idx >= current.steps.length) { setScenario(Object.keys(S).find((k) => S[k] === current)); }
+    auto = true;
+    updateUI();
+    const loop = async () => {
+      if (!auto) return;
+      const ok = await runStep();
+      if (!ok || idx >= current.steps.length) {
+        auto = false;
+        addLog("✓", "Scenario complete", "", "ok");
+        updateUI();
+        return;
+      }
+      autoTimer = setTimeout(loop, 350);
+    };
+    loop();
+  }
+
+  function stop() {
+    auto = false;
+    clearTimeout(autoTimer);
+    updateUI();
+  }
+
+  document.querySelectorAll("#scenarios button[data-s]").forEach((b) => b.addEventListener("click", () => setScenario(b.dataset.s)));
+  $("next").addEventListener("click", () => { stop(); if (!current) setScenario("upload"); nextStep(); });
+  $("play").addEventListener("click", () => { if (auto) stop(); else play(); });
+  $("reset").addEventListener("click", () => { if (current) setScenario(Object.keys(S).find((k) => S[k] === current)); });
+
+  drawStatic();
+  updateUI();
+})();
+</script>
+</body>
+</html>

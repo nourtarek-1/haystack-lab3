@@ -47,6 +47,7 @@ func (s *Store) Compact(newPath string) error {
 			return err
 		}
 		if done {
+			s.compactions.Add(1)
 			return nil
 		}
 	}

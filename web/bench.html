@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haystack · Store bench</title>
+<style>
+  :root { --bg:#0a0e17; --card:#121826; --line:rgba(148,163,184,.16); --ink:#e6eaf2; --muted:#8a94a8; --accent:#7c8cff; --ok:#34d399; --bad:#fb7185; --warn:#fbbf24; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, Segoe UI, Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  header { max-width:1280px; margin:0 auto; padding:24px 24px 4px; }
+  header h1 { margin:0 0 4px; font-size:24px; }
+  header p { margin:0; color:var(--muted); max-width:860px; }
+  .wrap { max-width:1280px; margin:0 auto; padding:16px 24px 60px; display:grid; gap:16px; grid-template-columns: 320px minmax(0,1fr); }
+  @media (max-width: 1000px) { .wrap { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .card h2 { margin:0 0 10px; font-size:12px; letter-spacing:.5px; text-transform:uppercase; color:var(--accent); }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 4px; }
+  input[type=number], input[type=text], select { width:100%; background:#0c1222; color:var(--ink); border:1px solid var(--line); border-radius:9px; padding:8px 10px; font:inherit; }
+  input[type=file] { width:100%; color:var(--muted); font-size:12px; }
+  .btns { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }
+  button { font:inherit; color:var(--ink); border:1px solid var(--line); background:rgba(255,255,255,.03); padding:9px 10px; border-radius:10px; cursor:pointer; }
+  button:hover { border-color:rgba(148,163,184,.45); background:rgba(255,255,255,.07); }
+  button.p { background:linear-gradient(135deg,#7c8cff,#5b6cf0); border-color:transparent; color:#fff; }
+  button.d { color:#fecdd3; border-color:rgba(251,113,133,.35); }
+  button.w { color:#fde68a; border-color:rgba(251,191,36,.35); }
+  .full { grid-column: 1 / -1; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; }
+  .stat { background:#0c1222; border:1px solid var(--line); border-radius:12px; padding:10px 12px; }
+  .stat b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .map { display:flex; height:46px; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#0c1222; min-width:0; }
+  .blk { height:100%; min-width:4px; cursor:pointer; border-right:1px solid rgba(0,0,0,.35); position:relative; }
+  .blk.live { background:linear-gradient(180deg,#34d399,#1f9d6b); }
+  .blk.stale { background:linear-gradient(180deg,#fbbf24,#b7791f); }
+  .blk.del { background:linear-gradient(180deg,#fb7185,#be3455); }
+  .blk.bad { background:repeating-linear-gradient(45deg,#fb7185 0 6px,#5b1d2b 6px 12px); }
+  .blk.sel { outline:2px solid #fff; outline-offset:-2px; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--muted); margin-top:8px; }
+  .legend span::before { content:""; display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px; vertical-align:-1px; background:var(--c); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; font-size:11px; text-transform:uppercase; letter-spacing:.4px; }
+  tr.click { cursor:pointer; }
+  tr.click:hover td { background:rgba(255,255,255,.03); }
+  tr.sel td { background:rgba(124,140,255,.14); }
+  .tag { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; border:1px solid; }
+  .t-live { color:var(--ok); border-color:rgba(52,211,153,.4); }
+  .t-stale { color:var(--warn); border-color:rgba(251,191,36,.4); }
+  .t-del { color:var(--bad); border-color:rgba(251,113,133,.4); }
+  .t-bad { color:var(--bad); border-color:rgba(251,113,133,.4); background:rgba(251,113,133,.08); }
+  .scroll { max-height:260px; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+  .hex { font-family: ui-monospace, Consolas, monospace; font-size:13px; letter-spacing:.5px; line-height:1.9; word-break:break-all; }
+  .hex span { padding:1px 2px; border-radius:4px; }
+  .f-magic{background:rgba(199,210,254,.18);color:#c7d2fe} .f-key{background:rgba(167,243,208,.18);color:#a7f3d0}
+  .f-var{background:rgba(253,230,138,.18);color:#fde68a} .f-flags{background:rgba(254,205,211,.18);color:#fecdd3}
+  .f-res{color:#5b6378} .f-cookie{background:rgba(186,230,253,.18);color:#bae6fd} .f-size{background:rgba(221,214,254,.18);color:#ddd6fe}
+  .f-crc{background:rgba(251,207,232,.18);color:#fbcfe8} .f-pad{color:#5b6378} .f-pay{color:#94a3b8}
+  .kv { display:grid; grid-template-columns: 150px 1fr; gap:6px 12px; font-size:13px; }
+  .kv div:nth-child(odd) { color:var(--muted); }
+  .muted { color:var(--muted); }
+  .log { font-family: ui-monospace, Consolas, monospace; font-size:12px; max-height:220px; overflow:auto; background:#0c1222; border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  .log div { padding:2px 0; border-bottom:1px dashed rgba(148,163,184,.1); }
+  .log .ok { color:var(--ok); } .log .bad { color:var(--bad); } .log .warn { color:var(--warn); } .log .info { color:#c7d2fe; }
+  .result { margin-top:10px; font-size:13px; min-height:20px; }
+  .result img { max-width:100%; max-height:220px; border-radius:10px; margin-top:8px; border:1px solid var(--line); }
+  .row2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width: 1000px) { .row2 { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Store bench</h1>
+  <p>You are the tester here. Save, read, delete, corrupt and restart a store, and watch the volume file, the needle headers and the index change. This runs the same byte layout and rules as <code>internal/volume</code> and <code>internal/store</code>, in your browser, so you can look inside without Docker.</p>
+</header>
+
+<div class="wrap">
+  <!-- Controls -->
+  <div class="card">
+    <h2>Controls</h2>
+    <label for="id">Photo ID (key)</label>
+    <input id="id" type="number" value="42" min="0">
+    <label for="variant">Variant</label>
+    <select id="variant">
+      <option value="0">0 · thumb</option>
+      <option value="1" selected>1 · full</option>
+    </select>
+    <label for="file">Image bytes (optional, any file)</label>
+    <input id="file" type="file">
+    <div class="muted" style="font-size:12px;margin-top:4px">No file? A random sample of 200–1500 bytes is used.</div>
+
+    <div class="btns">
+      <button class="p" id="save">Save</button>
+      <button id="saveBoth">Save thumb + full</button>
+      <button id="get">Read</button>
+      <button class="d" id="del">Delete</button>
+      <button class="w" id="restart">Restart (rebuild index)</button>
+      <button id="compact">Compact</button>
+      <button class="w" id="corrupt">Corrupt 1 byte</button>
+      <button class="w" id="tail">Crash mid-write</button>
+      <button class="full d" id="reset">Reset store</button>
+    </div>
+    <div class="result" id="result"></div>
+  </div>
+
+  <div style="display:grid;gap:16px;align-content:start;min-width:0">
+    <!-- Stats + map -->
+    <div class="card">
+      <h2>Volume file (<code>/data/vol_1.dat</code>)</h2>
+      <div class="stats" id="stats"></div>
+      <div style="margin-top:14px" class="map" id="map"></div>
+      <div class="legend">
+        <span style="--c:#34d399">live (indexed)</span>
+        <span style="--c:#fbbf24">stale (older copy)</span>
+        <span style="--c:#fb7185">deleted</span>
+        <span style="--c:#fb7185;background:none">▨ damaged tail</span>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:6px">Click a block to inspect that needle.</div>
+    </div>
+
+    <div class="row2">
+      <div class="card">
+        <h2>Needles on disk (scan from byte 0)</h2>
+        <div class="scroll"><table id="needles"></table></div>
+      </div>
+      <div class="card">
+        <h2>Index (in memory)</h2>
+        <div class="scroll"><table id="index"></table></div>
+      </div>
+    </div>
+
+    <!-- Inspector -->
+    <div class="card">
+      <h2>Needle inspector</h2>
+      <div id="inspector" class="muted">Click a needle in the table or on the map.</div>
+    </div>
+
+    <!-- Log -->
+    <div class="card">
+      <h2>Event log</h2>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- constants & helpers (same rules as internal/volume) ----------
+  const MAGIC = 0x48535421;
+  const HEADER = 32;
+  const FLAG_DELETED = 1;
+
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  const rd32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+  const rd64 = (b, o) => { let v = 0; for (let i = 7; i >= 0; i--) v = v * 256 + b[o + i]; return v; };
+  const wr32 = (b, o, v) => { b[o] = v & 255; b[o + 1] = (v >>> 8) & 255; b[o + 2] = (v >>> 16) & 255; b[o + 3] = (v >>> 24) & 255; };
+  const wr64 = (b, o, v) => { for (let i = 0; i < 8; i++) { b[o + i] = v % 256; v = Math.floor(v / 256); } };
+  const hex2 = (x) => x.toString(16).padStart(2, "0").toUpperCase();
+  const fmt = (n) => n.toLocaleString();
+
+  function encode(key, variant, flags, cookie, payload) {
+    const rec = new Uint8Array(HEADER + payload.length);
+    wr32(rec, 0, MAGIC);
+    wr64(rec, 4, key);
+    rec[12] = variant;
+    rec[13] = flags;
+    wr32(rec, 16, cookie);
+    wr32(rec, 20, payload.length);
+    wr32(rec, 24, crc32(payload));
+    rec.set(payload, HEADER);
+    return rec;
+  }
+
+  function sample() {
+    const n = 200 + Math.floor(Math.random() * 1300);
+    const b = new Uint8Array(n);
+    b.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]); // PNG signature, so the image shows
+    for (let i = 8; i < n; i++) b[i] = Math.floor(Math.random() * 256);
+    return b;
+  }
+
+  // ---------- store state ----------
+  let vol = [];            // the volume file, one number per byte
+  let index = new Map();   // "key:variant" -> { off, size, deleted }
+  let selOff = null;
+  let pendingFile = null;
+
+  const keyOf = (id, variant) => id + ":" + variant;
+
+  function appendRecord(rec) {
+    const off = vol.length;
+    for (let i = 0; i < rec.length; i++) vol.push(rec[i]);
+    return off;
+  }
+
+  // Same as Go's rebuild: walk the file, stop at the first damaged record.
+  function scan() {
+    const recs = [];
+    let off = 0;
+    while (off < vol.length) {
+      if (off + HEADER > vol.length) return { recs, badAt: off, why: "partial header at end of file" };
+      if (rd32(vol, off) !== MAGIC) return { recs, badAt: off, why: "bad magic (not at a record start)" };
+      const size = rd32(vol, off + 20);
+      if (off + HEADER + size > vol.length) return { recs, badAt: off, why: "payload cut off at end of file" };
+      const payload = vol.slice(off + HEADER, off + HEADER + size);
+      const sum = rd32(vol, off + 24);
+      const r = { off, key: rd64(vol, off + 4), variant: vol[off + 12], flags: vol[off + 13], size, sum, ok: crc32(payload) === sum };
+      recs.push(r);
+      if (!r.ok) return { recs, badAt: off, why: "checksum mismatch in payload" };
+      off += HEADER + size;
+    }
+    return { recs, badAt: null };
+  }
+
+  function status(r) {
+    if (r.flags & FLAG_DELETED) return "deleted";
+    const loc = index.get(keyOf(r.key, r.variant));
+    return loc && loc.off === r.off ? "live" : "stale";
+  }
+
+  // ---------- actions ----------
+  function save(id, variant, payload) {
+    const off = appendRecord(encode(id, variant, 0, 0, payload));
+    index.set(keyOf(id, variant), { off, size: payload.length, deleted: false });
+    log("ok", `save #${id} variant ${variant} (${variant ? "full" : "thumb"}): ${fmt(payload.length)} bytes appended at offset ${fmt(off)}`);
+    log("info", `index[${id}:${variant}] = { offset: ${fmt(off)}, size: ${fmt(payload.length)}, deleted: false }`);
+    selOff = off;
+  }
+
+  async function readFileBytes() {
+    if (!pendingFile) return sample();
+    return new Uint8Array(await pendingFile.arrayBuffer());
+  }
+
+  function read(id, variant) {
+    const loc = index.get(keyOf(id, variant));
+    if (!loc || loc.deleted) { show(`Not found (no index entry, or deleted). Store would return 404.`, "bad"); log("warn", `read #${id}:${variant}: not found`); return; }
+    const r = { off: loc.off, key: id, variant, flags: 0, size: loc.size, sum: rd32(vol, loc.off + 24) };
+    const payload = new Uint8Array(vol.slice(loc.off + HEADER, loc.off + HEADER + loc.size));
+    const good = crc32(payload) === r.sum;
+    if (!good) { show(`Checksum mismatch at offset ${fmt(loc.off)}. Store would return 503 (read failed).`, "bad"); log("bad", `read #${id}:${variant}: checksum mismatch`); return; }
+    show(`Found at offset ${fmt(loc.off)}, ${fmt(loc.size)} bytes, checksum OK. Index → one disk read, no scan.`, "ok", payload);
+    log("ok", `read #${id}:${variant}: ${fmt(loc.size)} bytes, checksum OK`);
+    selOff = loc.off;
+  }
+
+  function del(id, variant) {
+    const k = keyOf(id, variant);
+    const loc = index.get(k);
+    if (!loc || loc.deleted) { show("Nothing to delete (missing or already deleted).", "warn"); log("warn", `delete #${id}:${variant}: nothing to delete`); return; }
+    vol[loc.off + 13] = vol[loc.off + 13] | FLAG_DELETED;     // flag written into the file first
+    loc.deleted = true;                                       // then the index
+    index.set(k, loc);
+    show(`Deleted. Flag bit set at file offset ${fmt(loc.off + 13)}; index marked deleted.`, "ok");
+    log("ok", `delete #${id}:${variant}: deleted bit written at offset ${fmt(loc.off + 13)}`);
+    selOff = loc.off;
+  }
+
+  // Rebuild the index from the file, like a restart. Damaged tail is cut off.
+  function restart() {
+    const s = scan();
+    index = new Map();
+    for (const r of s.recs) index.set(keyOf(r.key, r.variant), { off: r.off, size: r.size, deleted: !!(r.flags & FLAG_DELETED) });
+    if (s.badAt !== null) {
+      const lost = vol.length - s.badAt;
+      vol.length = s.badAt;
+      show(`Restart: ${s.why} at offset ${fmt(s.badAt)}. File cut there, ${fmt(lost)} bytes removed.`, "warn");
+      log("bad", `restart: ${s.why} at offset ${fmt(s.badAt)}; truncated ${fmt(lost)} bytes (everything after it is lost)`);
+    } else {
+      show(`Restart: index rebuilt from ${fmt(s.recs.length)} needles. No damage found.`, "ok");
+      log("ok", `restart: rebuilt index from ${fmt(s.recs.length)} needles, no damage`);
+    }
+    selOff = null;
+  }
+
+  // Copy only live records (indexed and not deleted) into a new file.
+  function compact() {
+    const before = vol.length;
+    const s = scan();
+    const newVol = [];
+    const newIdx = new Map();
+    let copied = 0, skipped = 0;
+    for (const r of s.recs) {
+      const k = keyOf(r.key, r.variant);
+      const loc = index.get(k);
+      if (loc && loc.off === r.off && !loc.deleted) {
+        const newOff = newVol.length;
+        for (let i = r.off; i < r.off + HEADER + r.size; i++) newVol.push(vol[i]);
+        newIdx.set(k, { off: newOff, size: r.size, deleted: false });
+        copied++;
+      } else skipped++;
+    }
+    vol = newVol;
+    index = newIdx;
+    selOff = null;
+    show(`Compacted: ${copied} live copied, ${skipped} dead skipped. ${fmt(before)} → ${fmt(vol.length)} bytes.`, "ok");
+    log("ok", `compact: ${copied} copied, ${skipped} skipped, ${fmt(before)} → ${fmt(vol.length)} bytes`);
+  }
+
+  // Flip one payload byte of a live needle, so the checksum no longer matches.
+  function corrupt(id, variant) {
+    const loc = index.get(keyOf(id, variant));
+    if (!loc || loc.deleted || loc.size === 0) { show("Save this photo first, then corrupt it.", "warn"); return; }
+    const at = loc.off + HEADER + Math.floor(loc.size / 2);
+    vol[at] = vol[at] ^ 0xFF;
+    show(`Flipped one byte inside #${id}:${variant} at offset ${fmt(at)}. Read will fail; restart will cut the file here.`, "warn");
+    log("warn", `corrupt: flipped byte at offset ${fmt(at)} (inside #${id}:${variant})`);
+  }
+
+  // Simulate a crash in the middle of a write: a few stray bytes at the end.
+  function crashTail() {
+    const n = 5 + Math.floor(Math.random() * 20);
+    const start = vol.length;
+    for (let i = 0; i < n; i++) vol.push(Math.floor(Math.random() * 256));
+    show(`Appended ${n} stray bytes at offset ${fmt(start)}, like a crash mid-write. Restart will remove them.`, "warn");
+    log("warn", `crash: ${n} partial bytes at offset ${fmt(start)}`);
+  }
+
+  function reset() {
+    vol = []; index = new Map(); selOff = null;
+    show("Store reset to empty.", "info");
+    log("info", "reset: empty volume and index");
+  }
+
+  // ---------- rendering ----------
+  function log(kind, text) {
+    const box = $("log");
+    const d = document.createElement("div");
+    d.className = kind;
+    d.textContent = new Date().toLocaleTimeString() + "  " + text;
+    box.prepend(d);
+  }
+
+  function show(text, kind, payload) {
+    const box = $("result");
+    box.className = "result " + (kind || "");
+    box.innerHTML = "";
+    const p = document.createElement("div");
+    p.textContent = text;
+    box.appendChild(p);
+    if (payload && payload.length > 8 && payload[0] === 0x89 && payload[1] === 0x50) {
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(new Blob([payload], { type: "image/png" }));
+      box.appendChild(img);
+    }
+  }
+
+  function renderStats(s) {
+    const live = [...index.values()].filter((x) => !x.deleted).length;
+    const dead = s.recs.filter((r) => r.flags & FLAG_DELETED).length;
+    const tail = vol.length - (s.badAt !== null ? s.badAt : vol.length);
+    const items = [
+      [fmt(vol.length), "bytes in file"],
+      [fmt(live), "live photos (index)"],
+      [fmt(s.recs.length), "needles on disk"],
+      [s.badAt !== null ? "damaged" : "healthy", s.badAt !== null ? s.why : `${fmt(dead)} deleted record(s)`],
+    ];
+    $("stats").innerHTML = items.map(([v, l]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
+  }
+
+  function renderMap(s) {
+    const map = $("map");
+    map.innerHTML = "";
+    if (!vol.length) { map.innerHTML = '<span class="muted" style="padding:12px">Empty file</span>'; return; }
+    const total = vol.length;
+    const blocks = s.recs.map((r) => ({ off: r.off, len: HEADER + r.size, cls: r.flags & FLAG_DELETED ? "del" : status(r) === "live" ? "live" : "stale", rec: r }));
+    if (s.badAt !== null) blocks.push({ off: s.badAt, len: total - s.badAt, cls: "bad", rec: null });
+    for (const b of blocks) {
+      const d = document.createElement("div");
+      d.className = "blk " + b.cls + (b.rec && b.rec.off === selOff ? " sel" : "");
+      d.style.width = Math.max(0.4, (b.len / total) * 100) + "%";
+      d.title = b.rec ? `offset ${fmt(b.off)} · key ${b.rec.key} variant ${b.rec.variant}` : `damaged bytes at ${fmt(b.off)}`;
+      if (b.rec) d.addEventListener("click", () => { selOff = b.off; render(); });
+      map.appendChild(d);
+    }
+  }
+
+  function renderNeedles(s) {
+    const rows = s.recs.map((r) => {
+      const st = status(r);
+      const tag = st === "deleted" ? '<span class="tag t-del">deleted</span>' : st === "live" ? '<span class="tag t-live">live</span>' : '<span class="tag t-stale">stale</span>';
+      return `<tr class="click${r.off === selOff ? " sel" : ""}" data-off="${r.off}">
+        <td>${fmt(r.off)}</td><td>${r.key}</td><td>${r.variant ? "full" : "thumb"}</td><td>${fmt(r.size)}</td>
+        <td>${r.ok ? "✓" : "✕"}</td><td>${tag}</td></tr>`;
+    }).join("");
+    const tail = s.badAt !== null ? `<tr><td colspan="6"><span class="tag t-bad">damaged at ${fmt(s.badAt)}: ${s.why}</span></td></tr>` : "";
+    $("needles").innerHTML = `<tr><th>Offset</th><th>Key</th><th>Variant</th><th>Size</th><th>CRC ok</th><th>Status</th></tr>` + (rows || `<tr><td colspan="6" class="muted">No needles yet.</td></tr>`) + tail;
+    $("needles").querySelectorAll("tr.click").forEach((tr) => tr.addEventListener("click", () => { selOff = Number(tr.dataset.off); render(); }));
+  }
+
+  function renderIndex() {
+    const rows = [...index.entries()].map(([k, v]) => {
+      const [id, variant] = k.split(":");
+      return `<tr><td>${id}</td><td>${variant === "1" ? "full" : "thumb"}</td><td>${fmt(v.off)}</td><td>${fmt(v.size)}</td><td>${v.deleted ? '<span class="tag t-del">deleted</span>' : '<span class="tag t-live">live</span>'}</td></tr>`;
+    }).join("");
+    $("index").innerHTML = `<tr><th>Key</th><th>Variant</th><th>Offset</th><th>Size</th><th>State</th></tr>` + (rows || `<tr><td colspan="5" class="muted">Index is empty.</td></tr>`);
+  }
+
+  const FIELDS = [
+    ["f-magic", 0, 4], ["f-key", 4, 12], ["f-var", 12, 13], ["f-flags", 13, 14], ["f-res", 14, 16],
+    ["f-cookie", 16, 20], ["f-size", 20, 24], ["f-crc", 24, 28], ["f-pad", 28, 32],
+  ];
+  function renderInspector() {
+    const box = $("inspector");
+    if (selOff === null || selOff + HEADER > vol.length) { box.className = "muted"; box.textContent = "Click a needle in the table or on the map."; return; }
+    box.className = "";
+    const off = selOff;
+    const magicOk = rd32(vol, off) === MAGIC;
+    const key = rd64(vol, off + 4), variant = vol[off + 12], flags = vol[off + 13];
+    const size = rd32(vol, off + 20), sum = rd32(vol, off + 24);
+    const avail = off + HEADER + size <= vol.length;
+    const payload = avail ? vol.slice(off + HEADER, off + HEADER + size) : new Uint8Array(0);
+    const computed = avail ? crc32(payload) : null;
+
+    let hdr = "";
+    for (const [cls, a, b] of FIELDS) {
+      let s = "";
+      for (let i = a; i < b; i++) s += hex2(vol[off + i]) + " ";
+      hdr += `<span class="${cls}">${s}</span>`;
+    }
+    const preview = payload.slice(0, 48);
+    let pv = "";
+    for (let i = 0; i < preview.length; i++) pv += hex2(preview[i]) + " ";
+
+    box.innerHTML = `
+      <div class="kv" style="margin-bottom:12px">
+        <div>offset</div><div>${fmt(off)}</div>
+        <div>magic</div><div>${magicOk ? '<span class="tag t-live">OK 0x48535421</span>' : '<span class="tag t-bad">bad</span>'}</div>
+        <div>key (photo ID)</div><div>${key}</div>
+        <div>variant</div><div>${variant} · ${variant ? "full" : "thumb"}</div>
+        <div>flags</div><div>${flags & FLAG_DELETED ? '<span class="tag t-del">deleted (bit 0 set)</span>' : '<span class="tag t-live">alive</span>'}</div>
+        <div>cookie</div><div>${rd32(vol, off + 16)} (always 0 in this lab)</div>
+        <div>size</div><div>${fmt(size)} bytes ${avail ? "" : '<span class="tag t-bad">runs past end of file</span>'}</div>
+        <div>checksum stored</div><div>0x${sum.toString(16).padStart(8, "0").toUpperCase()}</div>
+        <div>checksum computed</div><div>${computed === null ? "—" : "0x" + computed.toString(16).padStart(8, "0").toUpperCase()} ${computed === null ? "" : computed === sum ? '<span class="tag t-live">match</span>' : '<span class="tag t-bad">MISMATCH</span>'}</div>
+        <div>index points here?</div><div>${(index.get(keyOf(key, variant)) || {}).off === off ? "yes" : "no (stale or unknown)"}</div>
+      </div>
+      <div class="muted" style="font-size:12px">Header, 32 bytes (little-endian). Colors match the field table in the explainer.</div>
+      <div class="hex" style="margin:6px 0 12px">${hdr}</div>
+      <div class="muted" style="font-size:12px">First 48 payload bytes</div>
+      <div class="hex" style="margin-top:4px"><span class="f-pay">${pv || "—"}</span></div>`;
+  }
+
+  function render() {
+    const s = scan();
+    renderStats(s);
+    renderMap(s);
+    renderNeedles(s);
+    renderIndex();
+    renderInspector();
+  }
+
+  // ---------- wiring ----------
+  const idVal = () => Math.max(0, Math.floor(Number($("id").value) || 0));
+  const varVal = () => Number($("variant").value);
+
+  $("file").addEventListener("change", (e) => { pendingFile = e.target.files[0] || null; show(pendingFile ? `Using ${pendingFile.name} (${fmt(pendingFile.size)} bytes).` : "No file: random samples will be used.", "info"); });
+
+  $("save").addEventListener("click", async () => { save(idVal(), varVal(), await readFileBytes()); show(`Saved #${idVal()} (${varVal() ? "full" : "thumb"}).`, "ok"); render(); });
+  $("saveBoth").addEventListener("click", async () => {
+    const id = idVal();
+    const full = await readFileBytes();
+    const thumb = full.slice(0, Math.max(1, Math.floor(full.length / 4)));
+    save(id, 0, thumb);
+    save(id, 1, full);
+    show(`Saved #${id} as thumb (${fmt(thumb.length)} bytes) and full (${fmt(full.length)} bytes).`, "ok");
+    render();
+  });
+  $("get").addEventListener("click", () => { read(idVal(), varVal()); render(); });
+  $("del").addEventListener("click", () => { del(idVal(), varVal()); render(); });
+  $("restart").addEventListener("click", () => { restart(); render(); });
+  $("compact").addEventListener("click", () => { compact(); render(); });
+  $("corrupt").addEventListener("click", () => { corrupt(idVal(), varVal()); render(); });
+  $("tail").addEventListener("click", () => { crashTail(); render(); });
+  $("reset").addEventListener("click", () => { reset(); render(); });
+
+  // Start with a small example so the first screen has something to look at.
+  (async () => {
+    save(1, 0, sample());
+    save(1, 1, sample());
+    save(2, 1, sample());
+    log("info", "Ready. Try: Save → Read → Delete → Crash mid-write → Restart → Compact.");
+    render();
+  })();
+})();
+</script>
+</body>
+</html>

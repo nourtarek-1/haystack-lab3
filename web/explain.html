@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haystack · How it works</title>
+<style>
+  :root {
+    --bg: #0a0e17; --card: #121826; --line: rgba(148,163,184,.16); --ink: #e6eaf2; --muted: #8a94a8;
+    --accent: #7c8cff; --teal: #2dd4bf; --amber: #fbbf24; --rose: #fb7185; --green: #34d399;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.6 system-ui, Segoe UI, Roboto, sans-serif; color: var(--ink); background: var(--bg); }
+  header { padding: 40px 32px 20px; max-width: 1100px; margin: 0 auto; }
+  header h1 { margin: 0 0 6px; font-size: 28px; }
+  header p { margin: 0; color: var(--muted); max-width: 760px; }
+  nav { position: sticky; top: 0; z-index: 5; background: rgba(10,14,23,.85); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  nav div { max-width: 1100px; margin: 0 auto; padding: 10px 32px; display: flex; gap: 6px; flex-wrap: wrap; }
+  nav button { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 7px 12px; border-radius: 9px; cursor: pointer; font: inherit; font-size: 14px; }
+  nav button:hover { color: var(--ink); }
+  nav button.on { color: var(--ink); background: rgba(124,140,255,.16); border-color: rgba(124,140,255,.35); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 32px 80px; }
+  section { display: none; animation: fade .25s ease; }
+  section.on { display: block; }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 22px; margin-bottom: 18px; }
+  h2 { margin: 0 0 8px; font-size: 20px; }
+  h3 { margin: 18px 0 6px; font-size: 15px; color: var(--accent); letter-spacing: .3px; text-transform: uppercase; }
+  p { margin: 8px 0; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; background: rgba(148,163,184,.12); padding: 1px 6px; border-radius: 6px; }
+  pre { background: #0f172a; border: 1px solid var(--line); border-radius: 12px; padding: 14px; overflow: auto; font-size: 13px; line-height: 1.5; }
+  .muted { color: var(--muted); }
+  .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .box { border: 1px solid var(--line); border-radius: 14px; padding: 16px; background: rgba(255,255,255,.02); }
+  .box b { display: block; margin-bottom: 4px; }
+  .tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid; margin-right: 4px; }
+  .steps { list-style: none; padding: 0; margin: 0; counter-reset: s; display: grid; gap: 10px; }
+  .steps li { counter-increment: s; position: relative; padding: 12px 14px 12px 56px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.02); }
+  .steps li::before { content: counter(s); position: absolute; left: 14px; top: 12px; width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; font-weight: 700; font-size: 13px; background: rgba(124,140,255,.2); color: #c7d2fe; }
+  .who { font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
+  .bytes { display: flex; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 12px; }
+  .bytes div { padding: 10px 6px; text-align: center; border-right: 1px solid var(--line); background: rgba(255,255,255,.02); }
+  .bytes div:last-child { border-right: 0; }
+  .flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; gap: 10px; align-items: center; margin: 12px 0; }
+  .flow .arrow { color: var(--muted); text-align: center; font-size: 18px; }
+  @media (max-width: 760px) { .flow { grid-template-columns: 1fr; } .flow .arrow { transform: rotate(90deg); } nav div, header, main { padding-left: 16px; padding-right: 16px; } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>How Haystack works</h1>
+  <p>A walkthrough of the whole project, from the browser to the bytes on disk. Pick a topic above. Each part shows what happens, who owns it, and why it is built that way.</p>
+</header>
+
+<nav>
+  <div>
+    <button class="on" data-t="overview">Overview</button>
+    <button data-t="upload">Upload</button>
+    <button data-t="read">Read (cache)</button>
+    <button data-t="delete">Delete</button>
+    <button data-t="store">Inside a store</button>
+    <button data-t="needle">Needle format</button>
+    <button data-t="compact">Compaction</button>
+    <button data-t="cors">CORS</button>
+    <button data-t="ports">Ports & files</button>
+  </div>
+</nav>
+
+<main>
+
+<!-- ============ OVERVIEW ============ -->
+<section id="overview" class="on">
+  <div class="card">
+    <h2>The big picture</h2>
+    <p>Photos are not stored as separate files. Each store keeps one large, append-only <b>volume file</b> and an in-memory <b>index</b> that says where each photo starts. A separate <b>directory</b> keeps the map from photo ID to the stores that hold it. A <b>frontend</b> is the only public entry point. Redis sits in front as a cache.</p>
+    <svg viewBox="0 0 900 300" width="100%" role="img" aria-label="Architecture" style="margin-top:10px">
+      <defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#8a94a8"/></marker></defs>
+      <g font-family="system-ui" font-size="13">
+        <rect x="10" y="120" width="150" height="60" rx="12" fill="#121826" stroke="#7c8cff"/><text x="85" y="146" text-anchor="middle" fill="#e6eaf2">Browser page</text><text x="85" y="164" text-anchor="middle" fill="#8a94a8" font-size="11">web/index.html</text>
+        <rect x="220" y="120" width="170" height="60" rx="12" fill="#121826" stroke="#2dd4bf"/><text x="305" y="146" text-anchor="middle" fill="#e6eaf2">frontend :8080</text><text x="305" y="164" text-anchor="middle" fill="#8a94a8" font-size="11">public API + cache</text>
+        <rect x="220" y="20" width="170" height="54" rx="12" fill="#121826" stroke="#fbbf24"/><text x="305" y="45" text-anchor="middle" fill="#e6eaf2">cache1 (Valkey)</text><text x="305" y="62" text-anchor="middle" fill="#8a94a8" font-size="11">hot photo bytes</text>
+        <rect x="470" y="20" width="170" height="54" rx="12" fill="#121826" stroke="#fb7185"/><text x="555" y="45" text-anchor="middle" fill="#e6eaf2">directory :8081</text><text x="555" y="62" text-anchor="middle" fill="#8a94a8" font-size="11">id → replicas</text>
+        <rect x="470" y="120" width="170" height="60" rx="12" fill="#121826" stroke="#fb7185"/><text x="555" y="146" text-anchor="middle" fill="#e6eaf2">directory-db</text><text x="555" y="164" text-anchor="middle" fill="#8a94a8" font-size="11">PostgreSQL</text>
+        <rect x="720" y="100" width="170" height="50" rx="12" fill="#121826" stroke="#34d399"/><text x="805" y="124" text-anchor="middle" fill="#e6eaf2">store1 :8080</text><text x="805" y="140" text-anchor="middle" fill="#8a94a8" font-size="11">volume file + index</text>
+        <rect x="720" y="170" width="170" height="50" rx="12" fill="#121826" stroke="#34d399"/><text x="805" y="194" text-anchor="middle" fill="#e6eaf2">store2 :8080</text><text x="805" y="210" text-anchor="middle" fill="#8a94a8" font-size="11">volume file + index</text>
+        <line x1="160" y1="150" x2="218" y2="150" stroke="#8a94a8" marker-end="url(#a)"/>
+        <line x1="305" y1="118" x2="305" y2="76" stroke="#8a94a8" marker-end="url(#a)"/>
+        <line x1="390" y1="150" x2="468" y2="150" stroke="#8a94a8" marker-end="url(#a)"/>
+        <line x1="390" y1="165" x2="718" y2="190" stroke="#8a94a8" stroke-dasharray="4 4" marker-end="url(#a)"/>
+        <line x1="390" y1="140" x2="718" y2="120" stroke="#8a94a8" stroke-dasharray="4 4" marker-end="url(#a)"/>
+        <line x1="555" y1="118" x2="555" y2="76" stroke="#8a94a8" marker-end="url(#a)" opacity=".0"/>
+        <line x1="470" y1="50" x2="390" y2="50" stroke="#8a94a8" marker-end="url(#a)" opacity=".0"/>
+      </g>
+    </svg>
+    <p class="muted">Solid lines are the calls the frontend makes first. Dashed lines are the photo bytes it writes to, or reads from, the stores.</p>
+  </div>
+
+  <div class="grid">
+    <div class="box"><span class="tag" style="color:var(--teal);border-color:var(--teal)">Member 1</span><b>Frontend</b><span class="muted">Public API on 8080. Resizes images, talks to the directory and stores, fills the cache, exposes metrics.</span></div>
+    <div class="box"><span class="tag" style="color:var(--rose);border-color:var(--rose)">Member 2</span><b>Directory</b><span class="muted">Hands out IDs and chooses the replica stores. Keeps the ID → replicas map in PostgreSQL.</span></div>
+    <div class="box"><span class="tag" style="color:var(--green);border-color:var(--green)">Member 3</span><b>Store</b><span class="muted">Writes and reads bytes in one append-only volume file. Keeps an index in memory and rebuilds it on restart.</span></div>
+  </div>
+</section>
+
+<!-- ============ UPLOAD ============ -->
+<section id="upload">
+  <div class="card">
+    <h2>Upload: <code>POST /photos</code></h2>
+    <p>The order matters. The bytes are written before the photo is recorded, so a read can never point at a photo that isn't on disk.</p>
+    <ol class="steps">
+      <li><b>Read the body</b> <span class="who">frontend</span><br><span class="muted">Accepts up to 10 MB. Rejects an empty body.</span></li>
+      <li><b>Make the sizes</b> <span class="who">frontend</span><br><span class="muted">Creates a WebP thumbnail and a WebP full-size image. Bad images are rejected here, before any ID is used.</span></li>
+      <li><b>Reserve an ID</b> <span class="who">frontend → directory</span><br><span class="muted"><code>POST /internal/photos/assign</code>. The directory takes the next number from a PostgreSQL sequence and stores it as <i>pending</i>. It also returns the replica names, such as <code>store1</code> and <code>store2</code>.</span></li>
+      <li><b>Write both sizes to every replica</b> <span class="who">frontend → store1, store2</span><br><span class="muted"><code>PUT /needles/{id}?size=thumb</code> then <code>?size=full</code>. If any write fails, the photo is not committed and the client gets 503.</span></li>
+      <li><b>Commit</b> <span class="who">frontend → directory</span><br><span class="muted"><code>POST /internal/photos/{id}/commit</code>. The pending row moves into <code>photos</code> in one transaction. Only now can reads find the photo.</span></li>
+      <li><b>Answer</b> <span class="who">frontend → browser</span><br><span class="muted"><code>201 Created</code> with <code>{"id": "..."}</code>.</span></li>
+    </ol>
+    <h3>Why this order</h3>
+    <p>If the process crashes after step 3, the ID stays pending and nothing points at it, so no reader ever sees a broken photo. If a store write fails in step 4, nothing is committed. This is the paper's rule: <i>every physical volume must succeed before the photo is referenced.</i></p>
+  </div>
+</section>
+
+<!-- ============ READ ============ -->
+<section id="read">
+  <div class="card">
+    <h2>Read: <code>GET /photos/{id}?size=thumb|full</code></h2>
+    <p>The frontend uses a <b>cache-aside</b> pattern. It checks Redis first. Only on a miss does it go to the directory and the stores, then it fills the cache for the next request.</p>
+    <div class="flow">
+      <div class="box"><b>1. Check cache</b><span class="muted">Redis key <code>photo:{id}:{size}</code></span></div>
+      <div class="arrow">→</div>
+      <div class="box"><b>Hit?</b><span class="muted">Return the bytes. Count a cache hit.</span></div>
+      <div class="arrow">↓ miss</div>
+    </div>
+    <ol class="steps">
+      <li><b>Ask the directory</b> <span class="who">frontend → directory</span><br><span class="muted"><code>GET /internal/photos/{id}</code> returns <code>replica_a</code> and <code>replica_b</code>. A 404 means unknown or deleted.</span></li>
+      <li><b>Try the stores in order</b> <span class="who">frontend → store</span><br><span class="muted">First store that answers 200 wins. A dead or slow store is skipped, so the next replica is tried.</span></li>
+      <li><b>Fill the cache</b> <span class="who">frontend → Redis</span><br><span class="muted">Stored for 10 minutes by default (<code>CACHE_TTL</code>). A failed cache write is logged and ignored.</span></li>
+      <li><b>Send the image</b> <span class="who">frontend → browser</span><br><span class="muted">The content type is detected from the bytes.</span></li>
+    </ol>
+    <h3>Status codes</h3>
+    <table>
+      <tr><th>Code</th><th>Meaning</th></tr>
+      <tr><td>200</td><td>Found. Image bytes returned.</td></tr>
+      <tr><td>404</td><td>Unknown ID, deleted, or not on any store. Replicas are not retried.</td></tr>
+      <tr><td>400</td><td>Size is not <code>thumb</code> or <code>full</code>.</td></tr>
+      <tr><td>503</td><td>Directory or every store unreachable. Worth retrying.</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ============ DELETE ============ -->
+<section id="delete">
+  <div class="card">
+    <h2>Delete: <code>DELETE /photos/{id}</code></h2>
+    <p>Deletion is a <b>tombstone</b>. The bytes are not erased right away. They are marked deleted, and compaction removes them later. The directory goes first, so a deleted photo can never be served again, even if a later step fails.</p>
+    <ol class="steps">
+      <li><b>Find the replicas</b> <span class="who">frontend → directory</span><br><span class="muted">Looked up before deleting, so the frontend knows which stores to tell.</span></li>
+      <li><b>Mark deleted in the directory</b> <span class="who">frontend → directory</span><br><span class="muted"><code>DELETE /internal/photos/{id}</code>. A 404 here means the photo never existed.</span></li>
+      <li><b>Evict from cache</b> <span class="who">frontend → Redis</span><br><span class="muted">Both <code>full</code> and <code>thumb</code> keys are removed, so no stale bytes are served.</span></li>
+      <li><b>Tombstone on each store</b> <span class="who">frontend → store</span><br><span class="muted"><code>DELETE /needles/{id}</code>. Best effort: a failure is logged, and compaction will clean up later.</span></li>
+      <li><b>Answer</b> <span class="who">frontend → browser</span><br><span class="muted"><code>204 No Content</code>.</span></li>
+    </ol>
+    <h3>Inside the store</h3>
+    <p>When a store deletes a photo, it sets the <i>deleted</i> bit inside the record in the file, and then marks it in the index. The file is changed first, so after a restart the photo stays deleted.</p>
+  </div>
+</section>
+
+<!-- ============ STORE ============ -->
+<section id="store">
+  <div class="card">
+    <h2>Inside a store</h2>
+    <p>Each store has three parts that work together:</p>
+    <div class="grid">
+      <div class="box"><b>Volume file</b><span class="muted"><code>/data/vol_1.dat</code>. Records are added one after another at the end. Nothing in the middle is ever rewritten, except the deleted bit.</span></div>
+      <div class="box"><b>Index (memory)</b><span class="muted">A map from <code>(photo id, size)</code> to <code>offset, size, deleted</code>. Reading a photo is one map lookup plus one disk read.</span></div>
+      <div class="box"><b>Lock</b><span class="muted">A read/write lock. Many reads can run together. A write, a delete or a swap takes the lock alone.</span></div>
+    </div>
+
+    <h3>Save</h3>
+    <p>The record is appended to the file and synced to disk. Only after the write succeeds is the index updated. If the append fails, the file is trimmed back so no half-written record stays behind.</p>
+
+    <h3>Restart recovery</h3>
+    <p>On startup the store reads the file from byte 0, record by record, and rebuilds the index. A newer record for the same photo overwrites the older entry. If the last record is damaged (for example from a crash mid-write), the file is cut back to the last good record.</p>
+
+    <h3>Why one read per photo</h3>
+    <p>The index tells the store exactly where the bytes start. The store never scans the file while serving a request, which is the core idea of Haystack: keep the metadata in memory so the disk is hit once.</p>
+  </div>
+</section>
+
+<!-- ============ NEEDLE ============ -->
+<section id="needle">
+  <div class="card">
+    <h2>Needle format</h2>
+    <p>A <b>needle</b> is one record in the volume file: a 32-byte header followed by the image bytes. The header is fixed size, so the store can read it without knowing the data length first.</p>
+    <h3>Header layout (32 bytes)</h3>
+    <div class="bytes" style="margin:10px 0">
+      <div style="flex:4;color:#c7d2fe">magic<br><small>0–3</small></div>
+      <div style="flex:8;color:#a7f3d0">key (photo ID)<br><small>4–11</small></div>
+      <div style="flex:2;color:#fde68a">variant<br><small>12</small></div>
+      <div style="flex:2;color:#fecdd3">flags<br><small>13</small></div>
+      <div style="flex:2;color:var(--muted)">reserved<br><small>14–15</small></div>
+      <div style="flex:4;color:#bae6fd">cookie<br><small>16–19</small></div>
+      <div style="flex:4;color:#ddd6fe">size<br><small>20–23</small></div>
+      <div style="flex:4;color:#fbcfe8">checksum<br><small>24–27</small></div>
+      <div style="flex:4;color:var(--muted)">pad<br><small>28–31</small></div>
+    </div>
+    <table>
+      <tr><th>Field</th><th>What it holds</th></tr>
+      <tr><td>magic</td><td><code>0x48535421</code>. Marks the start of a record. A wrong value means the data is damaged.</td></tr>
+      <tr><td>key</td><td>The photo ID.</td></tr>
+      <tr><td>variant</td><td><code>0</code> = thumb, <code>1</code> = full.</td></tr>
+      <tr><td>flags</td><td>Bit 0 is <i>deleted</i>. Set in place on delete.</td></tr>
+      <tr><td>size</td><td>Length of the data that follows.</td></tr>
+      <tr><td>checksum</td><td>CRC32 of the data. Checked on every read, so corrupted bytes are caught.</td></tr>
+    </table>
+    <p class="muted">The cookie field is kept in the format but is 0 for now, since the lab spec does not use cookies.</p>
+  </div>
+</section>
+
+<!-- ============ COMPACTION ============ -->
+<section id="compact">
+  <div class="card">
+    <h2>Compaction</h2>
+    <p>Deleted photos still take space in the file. Compaction copies only the live photos into a new file, then swaps it in. It does this without stopping the store.</p>
+    <ol class="steps">
+      <li><b>Start</b><br><span class="muted">Create a new empty file and a new index. Remember how far the copier has read.</span></li>
+      <li><b>Copy one record at a time</b><br><span class="muted">Each step takes the lock briefly. A record is copied only if the index still points at it and it is not deleted. Old versions and tombstones are skipped.</span></li>
+      <li><b>Keep up with writes</b><br><span class="muted">A delete that happens during compaction also marks the copy, so it cannot come back.</span></li>
+      <li><b>Swap</b><br><span class="muted">At the end, under the lock, close both files, rename the new file over the old one, reopen, and replace the index.</span></li>
+      <li><b>If anything fails</b><br><span class="muted">Remove the partial copy. The original file is untouched, so the store keeps working.</span></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============ CORS ============ -->
+<section id="cors">
+  <div class="card">
+    <h2>CORS (why the page can't reach the API by default)</h2>
+    <p>Browsers block a page from reading a response from another address unless that address says it's allowed. When you open <code>index.html</code> as a file, the page's origin is <code>null</code>, and the API is on <code>localhost:8080</code>, so the browser checks for a header.</p>
+    <h3>What the server sends</h3>
+    <pre>Access-Control-Allow-Origin: *
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS
+Access-Control-Allow-Headers: Content-Type</pre>
+    <h3>The preflight</h3>
+    <p>Some requests (an upload with <code>Content-Type: image/png</code>, for example) make the browser first send an <code>OPTIONS</code> request to ask permission. The server answers <code>204</code> with the headers above, and then the real request is sent.</p>
+    <h3>Why it matters here</h3>
+    <p>The store and frontend both had to add this wrapper. Without it, the server was running fine but the page showed "Offline" and uploads showed "Failed to fetch."</p>
+  </div>
+</section>
+
+<!-- ============ PORTS ============ -->
+<section id="ports">
+  <div class="card">
+    <h2>Ports, containers and files</h2>
+    <table>
+      <tr><th>Container</th><th>Port (inside)</th><th>Published to your PC</th><th>Role</th></tr>
+      <tr><td><code>frontend</code></td><td>8080</td><td>8080</td><td>Public API. The page calls this.</td></tr>
+      <tr><td><code>directory</code></td><td>8081</td><td>no</td><td>ID → replicas map</td></tr>
+      <tr><td><code>directory-db</code></td><td>5432</td><td>no</td><td>PostgreSQL. Open with <code>docker exec -it directory-db psql -U directory -d directory</code></td></tr>
+      <tr><td><code>directory-cache</code></td><td>6379</td><td>no</td><td>Redis used by the directory</td></tr>
+      <tr><td><code>cache1</code></td><td>6379</td><td>no</td><td>Valkey, the photo cache</td></tr>
+      <tr><td><code>store1</code>, <code>store2</code></td><td>8080</td><td>no</td><td>Photo stores. Only the frontend and directory reach them.</td></tr>
+    </table>
+    <h3>Important files</h3>
+    <table>
+      <tr><th>File</th><th>What it does</th></tr>
+      <tr><td><code>docker-compose.yml</code></td><td>Starts every container on the <code>haystack_net</code> network.</td></tr>
+      <tr><td><code>haystack.env</code></td><td>Database user, password and name, plus values used by the test script.</td></tr>
+      <tr><td><code>internal/volume/</code></td><td>Reads and writes records (needles) in the volume file.</td></tr>
+      <tr><td><code>internal/index/</code></td><td>The in-memory map from photo ID to file position.</td></tr>
+      <tr><td><code>internal/store/</code></td><td>Ties the file and index together: save, read, delete, recovery, compaction.</td></tr>
+      <tr><td><code>internal/api/</code></td><td>The store's HTTP routes: <code>PUT/GET/DELETE /needles/{id}</code> and <code>/healthz</code>.</td></tr>
+      <tr><td><code>web/index.html</code></td><td>The interface you use to upload, view and delete.</td></tr>
+    </table>
+  </div>
+</section>
+
+</main>
+
+<script>
+  const buttons = document.querySelectorAll("nav button");
+  buttons.forEach((b) => b.addEventListener("click", () => {
+    buttons.forEach((x) => x.classList.toggle("on", x === b));
+    document.querySelectorAll("main > section").forEach((s) => s.classList.toggle("on", s.id === b.dataset.t));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }));
+</script>
+</body>
+</html>

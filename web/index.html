@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haystack · Photo Store</title>
+<style>
+  :root {
+    --bg: #0a0e17;
+    --bg-2: #0f1524;
+    --card: rgba(18, 24, 38, .78);
+    --card-solid: #121826;
+    --line: rgba(148, 163, 184, .14);
+    --line-strong: rgba(148, 163, 184, .28);
+    --ink: #e6eaf2;
+    --muted: #8a94a8;
+    --accent: #7c8cff;
+    --accent-2: #2dd4bf;
+    --ok: #34d399;
+    --bad: #f87171;
+    --warn: #fbbf24;
+    --radius: 16px;
+    --shadow: 0 10px 40px -12px rgba(0, 0, 0, .55);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font: 15px/1.55 "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--ink);
+    background:
+      radial-gradient(1200px 600px at 10% -10%, rgba(124, 140, 255, .18), transparent 60%),
+      radial-gradient(900px 500px at 110% 10%, rgba(45, 212, 191, .12), transparent 60%),
+      var(--bg);
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  .hidden { display: none !important; }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    padding: 14px 28px;
+    background: rgba(10, 14, 23, .72);
+    backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: grid; place-items: center; box-shadow: 0 6px 20px -6px rgba(124, 140, 255, .7);
+  }
+  .brand h1 { font-size: 17px; margin: 0; letter-spacing: .2px; }
+  .brand small { display: block; color: var(--muted); font-size: 12px; letter-spacing: .4px; text-transform: uppercase; }
+  .spacer { flex: 1; }
+  .field { display: flex; align-items: center; gap: 8px; background: var(--card-solid); border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; }
+  .field span { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .field input { background: transparent; border: 0; outline: 0; min-width: 240px; font-size: 14px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 7px 12px; border-radius: 999px; font-size: 13px;
+    background: rgba(148, 163, 184, .1); color: var(--muted); border: 1px solid var(--line);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); box-shadow: 0 0 0 0 currentColor; }
+  .pill.ok { color: var(--ok); border-color: rgba(52, 211, 153, .35); }
+  .pill.ok .dot { background: var(--ok); animation: pulse 2s infinite; }
+  .pill.bad { color: var(--bad); border-color: rgba(248, 113, 113, .35); }
+  .pill.bad .dot { background: var(--bad); }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(52,211,153,.6);} 70% { box-shadow: 0 0 0 9px rgba(52,211,153,0);} 100% { box-shadow: 0 0 0 0 rgba(52,211,153,0);} }
+
+  /* ---------- layout ---------- */
+  .layout {
+    display: grid; gap: 22px;
+    grid-template-columns: minmax(0, 1fr) 360px;
+    max-width: 1280px; margin: 0 auto; padding: 26px 28px 60px;
+  }
+  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } .field input { min-width: 0; width: 100%; } .field { width: 100%; } }
+  .stack { display: grid; gap: 22px; align-content: start; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 22px;
+    backdrop-filter: blur(8px);
+  }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  .card-head h2 { margin: 0; font-size: 15px; letter-spacing: .2px; }
+  .card-head p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .eyebrow { font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase; color: var(--accent); font-weight: 600; }
+
+  /* ---------- buttons ---------- */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 9px 16px; border-radius: 11px; border: 1px solid var(--line-strong);
+    background: rgba(255,255,255,.04); cursor: pointer; transition: transform .12s ease, background .2s ease, border-color .2s ease;
+    white-space: nowrap;
+  }
+  .btn:hover { background: rgba(255,255,255,.08); border-color: rgba(148,163,184,.45); }
+  .btn:active { transform: translateY(1px) scale(.99); }
+  .btn:disabled { opacity: .45; cursor: default; transform: none; }
+  .btn.primary { background: linear-gradient(135deg, var(--accent), #5b6cf0); border-color: transparent; color: #fff; box-shadow: 0 8px 22px -10px rgba(124,140,255,.9); }
+  .btn.primary:hover { background: linear-gradient(135deg, #8d9bff, #6b7bf7); }
+  .btn.danger { color: #fecaca; border-color: rgba(248,113,113,.35); background: rgba(248,113,113,.08); }
+  .btn.danger:hover { background: rgba(248,113,113,.16); }
+  .btn.ghost { border-color: transparent; background: transparent; }
+  .btn.small { padding: 6px 10px; font-size: 13px; border-radius: 9px; }
+
+  /* ---------- drop zone ---------- */
+  .dropzone {
+    position: relative; cursor: pointer;
+    border: 1.5px dashed rgba(124,140,255,.45); border-radius: 14px;
+    padding: 38px 20px; text-align: center;
+    background: radial-gradient(600px 240px at 50% 0%, rgba(124,140,255,.14), transparent 70%), rgba(255,255,255,.015);
+    transition: border-color .25s ease, background .25s ease, transform .25s ease;
+  }
+  .dropzone:hover, .dropzone.drag { border-color: var(--accent-2); transform: translateY(-1px); }
+  .dropzone.drag { background: radial-gradient(600px 240px at 50% 0%, rgba(45,212,191,.22), transparent 70%), rgba(255,255,255,.03); }
+  .drop-icon {
+    width: 56px; height: 56px; margin: 0 auto 14px; border-radius: 16px;
+    display: grid; place-items: center;
+    background: linear-gradient(135deg, rgba(124,140,255,.25), rgba(45,212,191,.2));
+    border: 1px solid var(--line-strong);
+  }
+  .dropzone h3 { margin: 0 0 4px; font-size: 16px; }
+  .dropzone p { margin: 0; color: var(--muted); font-size: 13px; }
+  .dropzone .link { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+  .upload-progress { height: 3px; border-radius: 3px; background: rgba(148,163,184,.15); overflow: hidden; margin-top: 14px; }
+  .upload-progress i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .3s ease; }
+
+  /* ---------- gallery ---------- */
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .search {
+    background: var(--card-solid); border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px 12px; min-width: 200px; outline: 0; font-size: 14px;
+  }
+  .search:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(124,140,255,.18); }
+  .gallery { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); margin-top: 18px; }
+  .tile {
+    position: relative; overflow: hidden; border-radius: 14px; cursor: zoom-in;
+    background: var(--card-solid); border: 1px solid var(--line);
+    aspect-ratio: 1 / 1; transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease;
+    animation: rise .35s ease both;
+  }
+  .tile:hover { transform: translateY(-3px); border-color: var(--line-strong); box-shadow: 0 16px 30px -18px rgba(0,0,0,.8); }
+  .tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tile .shimmer { position: absolute; inset: 0; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.06) 50%, transparent 70%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+  .tile .meta {
+    position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 10px 9px;
+    background: linear-gradient(to top, rgba(0,0,0,.8), transparent);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    opacity: 0; transform: translateY(4px); transition: opacity .2s ease, transform .2s ease;
+  }
+  .tile:hover .meta, .tile:focus-within .meta { opacity: 1; transform: none; }
+  .tile .meta code { font-size: 12px; color: #fff; }
+  .tile .meta .btn { padding: 4px 8px; font-size: 12px; border-radius: 8px; background: rgba(0,0,0,.45); border-color: rgba(255,255,255,.2); }
+  .empty {
+    grid-column: 1 / -1; text-align: center; padding: 34px 10px; color: var(--muted);
+    border: 1px dashed var(--line); border-radius: 14px;
+  }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+
+  /* ---------- lookup ---------- */
+  label.lbl { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; letter-spacing: .3px; }
+  .input {
+    width: 100%; background: var(--card-solid); border: 1px solid var(--line); border-radius: 11px;
+    padding: 10px 12px; outline: 0; font-size: 14px;
+  }
+  .input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(124,140,255,.18); }
+  .seg { display: inline-grid; grid-auto-flow: column; background: var(--card-solid); border: 1px solid var(--line); border-radius: 11px; padding: 3px; }
+  .seg button {
+    border: 0; background: transparent; padding: 7px 14px; border-radius: 8px; cursor: pointer; color: var(--muted); font-size: 13px;
+  }
+  .seg button.on { background: rgba(124,140,255,.2); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(124,140,255,.35); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row + .row { margin-top: 12px; }
+  .viewer {
+    margin-top: 16px; border-radius: 14px; overflow: hidden; min-height: 200px;
+    border: 1px solid var(--line); background: repeating-conic-gradient(rgba(148,163,184,.06) 0 25%, transparent 0 50%) 0 0/22px 22px;
+    display: grid; place-items: center; position: relative;
+  }
+  .viewer img { max-width: 100%; max-height: 340px; display: block; animation: rise .4s ease both; }
+  .viewer .placeholder { color: var(--muted); font-size: 13px; padding: 40px 10px; text-align: center; }
+  .note { margin-top: 12px; font-size: 13px; min-height: 20px; color: var(--muted); }
+  .note.ok { color: var(--ok); } .note.bad { color: var(--bad); }
+
+  /* ---------- metrics ---------- */
+  .metrics { display: grid; grid-template-columns: 124px 1fr; gap: 18px; align-items: center; }
+  .ring { position: relative; width: 124px; height: 124px; }
+  .ring svg { transform: rotate(-90deg); width: 124px; height: 124px; }
+  .ring .track { stroke: rgba(148,163,184,.14); }
+  .ring .bar { stroke: url(#grad); transition: stroke-dashoffset .9s cubic-bezier(.2,.8,.2,1); }
+  .ring .center { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; }
+  .ring .center b { font-size: 22px; display: block; line-height: 1; }
+  .ring .center span { font-size: 11px; color: var(--muted); letter-spacing: .4px; text-transform: uppercase; }
+  .kv { display: grid; gap: 8px; }
+  .kv div { display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 6px; font-size: 13px; }
+  .kv div span:first-child { color: var(--muted); }
+  .kv b { font-variant-numeric: tabular-nums; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); cursor: pointer; user-select: none; }
+  .switch input { display: none; }
+  .switch .track { width: 34px; height: 20px; border-radius: 999px; background: rgba(148,163,184,.25); position: relative; transition: background .2s; }
+  .switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .2s; }
+  .switch input:checked + .track { background: var(--accent-2); }
+  .switch input:checked + .track::after { transform: translateX(14px); }
+
+  /* ---------- activity ---------- */
+  .log { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; display: grid; gap: 4px; }
+  .log li { display: grid; grid-template-columns: 62px 1fr; gap: 10px; font-size: 13px; padding: 7px 8px; border-radius: 9px; }
+  .log li:hover { background: rgba(255,255,255,.03); }
+  .log time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; padding-top: 1px; }
+  .log li.ok .msg::before { content: "✓ "; color: var(--ok); }
+  .log li.bad .msg::before { content: "✕ "; color: var(--bad); }
+  .log li.info .msg::before { content: "• "; color: var(--accent); }
+  .log .empty-log { color: var(--muted); font-size: 13px; padding: 6px 8px; }
+
+  /* ---------- lightbox ---------- */
+  .lightbox {
+    position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 40px;
+    background: rgba(5, 8, 14, .78); backdrop-filter: blur(8px);
+    animation: fade .2s ease both;
+  }
+  .lightbox figure { margin: 0; max-width: min(1000px, 100%); text-align: center; }
+  .lightbox img { max-width: 100%; max-height: 78vh; border-radius: 14px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.8); }
+  .lightbox figcaption { margin-top: 14px; color: var(--muted); font-size: 13px; display: flex; gap: 10px; justify-content: center; align-items: center; }
+  .lightbox .close { position: absolute; top: 18px; right: 18px; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+  /* ---------- toasts ---------- */
+  #toasts { position: fixed; right: 20px; bottom: 20px; z-index: 60; display: grid; gap: 10px; }
+  .toast {
+    min-width: 240px; max-width: 360px; padding: 12px 14px; border-radius: 12px;
+    background: rgba(18,24,38,.96); border: 1px solid var(--line-strong); box-shadow: var(--shadow);
+    font-size: 14px; animation: toastIn .3s cubic-bezier(.2,.8,.2,1) both;
+    border-left: 3px solid var(--accent);
+  }
+  .toast.ok { border-left-color: var(--ok); }
+  .toast.bad { border-left-color: var(--bad); }
+  .toast.out { animation: toastOut .25s ease forwards; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
+  @keyframes toastOut { to { opacity: 0; transform: translateX(16px); } }
+
+  .foot { text-align: center; color: var(--muted); font-size: 12px; padding: 0 0 28px; }
+  kbd { background: rgba(148,163,184,.15); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 6px; padding: 0 6px; font-size: 12px; }
+  code { font-family: ui-monospace, "JetBrains Mono", Consolas, monospace; font-size: 12.5px; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-8 8"/></svg>
+    </div>
+    <div>
+      <h1>Haystack</h1>
+      <small>Photo store</small>
+    </div>
+  </div>
+  <div class="spacer"></div>
+  <label class="field" title="Public API address">
+    <span>API</span>
+    <input id="api" type="text" value="http://localhost:8080" spellcheck="false">
+  </label>
+  <span class="pill" id="status"><span class="dot"></span><span id="statusText">Checking…</span></span>
+</header>
+
+<div class="layout">
+  <!-- Left column: upload and gallery -->
+  <div class="stack">
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">Upload</div>
+          <h2>Add photos</h2>
+          <p>PNG only. Each photo is stored as a full-size and a thumbnail record.</p>
+        </div>
+      </div>
+      <div class="dropzone" id="drop" tabindex="0" role="button" aria-label="Upload PNG files">
+        <div class="drop-icon">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#c7d2fe" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
+        </div>
+        <h3>Drop PNG files here</h3>
+        <p>or <span class="link">browse your computer</span></p>
+        <input id="file" type="file" accept="image/png" multiple hidden>
+        <div class="upload-progress hidden" id="progress"><i id="progressBar"></i></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">Gallery</div>
+          <h2>Recent uploads <span class="muted" id="count" style="color:var(--muted);font-weight:400"></span></h2>
+          <p>Photos uploaded from this browser. Hover a tile for actions.</p>
+        </div>
+        <div class="toolbar">
+          <input class="search" id="search" type="search" placeholder="Filter by ID">
+          <button class="btn small ghost" id="clearList" title="Forget the list on this browser (does not delete from the store)">Clear list</button>
+        </div>
+      </div>
+      <div class="gallery" id="gallery"></div>
+    </section>
+  </div>
+
+  <!-- Right column: lookup, metrics, activity -->
+  <div class="stack">
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">Lookup</div>
+          <h2>View or delete by ID</h2>
+        </div>
+      </div>
+      <label class="lbl" for="photoId">Photo ID</label>
+      <input class="input" id="photoId" type="text" placeholder="e.g. 4821" inputmode="numeric" autocomplete="off">
+      <div class="row" style="margin-top:12px">
+        <div class="seg" id="sizeSeg" role="group" aria-label="Size">
+          <button data-size="full" class="on">Full</button>
+          <button data-size="thumb">Thumb</button>
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" id="viewBtn" style="flex:1">View</button>
+        <button class="btn danger" id="deleteBtn">Delete</button>
+      </div>
+      <div class="viewer" id="viewer"><div class="placeholder">Enter an ID and press View.</div></div>
+      <div class="note" id="viewNote"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">Cache</div>
+          <h2>Live metrics</h2>
+        </div>
+        <label class="switch" title="Refresh every 5 seconds">
+          <input type="checkbox" id="auto">
+          <span class="track"></span> Auto
+        </label>
+      </div>
+      <div class="metrics">
+        <div class="ring">
+          <svg viewBox="0 0 124 124" aria-hidden="true">
+            <defs>
+              <linearGradient id="grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#7c8cff"/>
+                <stop offset="100%" stop-color="#2dd4bf"/>
+              </linearGradient>
+            </defs>
+            <circle class="track" cx="62" cy="62" r="52" fill="none" stroke-width="10"/>
+            <circle class="bar" id="bar" cx="62" cy="62" r="52" fill="none" stroke-width="10" stroke-linecap="round" stroke-dasharray="326.73" stroke-dashoffset="326.73"/>
+          </svg>
+          <div class="center"><div><b id="ratio">–</b><span>hit rate</span></div></div>
+        </div>
+        <div class="kv">
+          <div><span>Cache hits</span><b id="hits">–</b></div>
+          <div><span>Cache misses</span><b id="misses">–</b></div>
+          <div><span>Total reads</span><b id="reads">–</b></div>
+          <div><span>Last updated</span><b id="updated">–</b></div>
+        </div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn" id="metricsBtn">Refresh now</button>
+        <span class="note" id="metricsNote" style="margin:0"></span>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">Activity</div>
+          <h2>Session log</h2>
+        </div>
+        <button class="btn small ghost" id="clearLog">Clear</button>
+      </div>
+      <ul class="log" id="log"><li class="empty-log">Nothing yet. Uploads, views and deletes appear here.</li></ul>
+    </section>
+  </div>
+</div>
+
+<div class="foot">Keyboard: <kbd>Esc</kbd> closes the preview · <kbd>Enter</kbd> views the ID</div>
+
+<div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="Photo preview">
+  <button class="btn close" id="lbClose" aria-label="Close">✕ Close</button>
+  <figure>
+    <img id="lbImg" alt="">
+    <figcaption>
+      <code id="lbCaption"></code>
+      <button class="btn small" id="lbDelete">Delete</button>
+    </figcaption>
+  </figure>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const KEY = "haystack.gallery.v1";
+  const CIRC = 2 * Math.PI * 52; // circumference of the metrics ring
+
+  const state = {
+    size: "full",
+    gallery: loadGallery(),   // ids uploaded from this browser, newest first
+    thumbs: new Map(),        // id -> object URL of the thumbnail
+    autoTimer: null,
+    lbId: null,
+  };
+
+  // ---------- helpers ----------
+  function base() { return $("api").value.trim().replace(/\/+$/, ""); }
+  function loadGallery() {
+    try { const v = JSON.parse(localStorage.getItem(KEY) || "[]"); return Array.isArray(v) ? v : []; }
+    catch (e) { return []; }
+  }
+  function saveGallery() { try { localStorage.setItem(KEY, JSON.stringify(state.gallery)); } catch (e) {} }
+  function stamp() { return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }); }
+
+  function toast(text, kind) {
+    const t = document.createElement("div");
+    t.className = "toast " + (kind || "");
+    t.textContent = text;
+    $("toasts").appendChild(t);
+    setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 260); }, 3200);
+  }
+
+  function log(text, kind) {
+    const list = $("log");
+    if (list.querySelector(".empty-log")) list.innerHTML = "";
+    const li = document.createElement("li");
+    li.className = kind || "info";
+    const time = document.createElement("time");
+    time.textContent = stamp();
+    const msg = document.createElement("span");
+    msg.className = "msg";
+    msg.textContent = text;
+    li.append(time, msg);
+    list.prepend(li);
+    while (list.children.length > 60) list.lastChild.remove();
+  }
+
+  function note(el, text, kind) {
+    el.textContent = text;
+    el.className = "note" + (kind ? " " + kind : "");
+  }
+
+  function setStatus(ok, text) {
+    const pill = $("status");
+    pill.className = "pill " + (ok === true ? "ok" : ok === false ? "bad" : "");
+    $("statusText").textContent = text;
+  }
+
+  function setViewer(blobOrNull, caption) {
+    const v = $("viewer");
+    v.innerHTML = "";
+    if (!blobOrNull) {
+      const p = document.createElement("div");
+      p.className = "placeholder";
+      p.textContent = caption || "No image.";
+      v.appendChild(p);
+      return;
+    }
+    const img = document.createElement("img");
+    img.alt = "Photo";
+    img.src = URL.createObjectURL(blobOrNull);
+    v.appendChild(img);
+  }
+
+  // ---------- API ----------
+  async function checkHealth() {
+    try {
+      const res = await fetch(base() + "/healthz", { cache: "no-store" });
+      setStatus(res.ok, res.ok ? "Connected" : "Unhealthy (HTTP " + res.status + ")");
+      return res.ok;
+    } catch (e) {
+      setStatus(false, "Offline");
+      return false;
+    }
+  }
+
+  // POST /photos with the PNG bytes. Expects 201 and {"id": "..."}.
+  async function uploadOne(file) {
+    const res = await fetch(base() + "/photos", {
+      method: "POST",
+      headers: { "Content-Type": "image/png" },
+      body: file,
+    });
+    if (res.status !== 201) throw new Error("HTTP " + res.status + " " + (await res.text()).trim());
+    const data = await res.json();
+    return String(data.id);
+  }
+
+  // GET /photos/{id}?size=... Returns a Blob, or null when not found or deleted.
+  async function fetchPhoto(id, size) {
+    const res = await fetch(base() + "/photos/" + encodeURIComponent(id) + "?size=" + size, { cache: "no-store" });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.blob();
+  }
+
+  // DELETE /photos/{id}. Expects 204. Returns "deleted" or "missing".
+  async function deletePhoto(id) {
+    const res = await fetch(base() + "/photos/" + encodeURIComponent(id), { method: "DELETE" });
+    if (res.status === 204) return "deleted";
+    if (res.status === 404) return "missing";
+    throw new Error("HTTP " + res.status);
+  }
+
+  // ---------- gallery ----------
+  function addToGallery(id) {
+    state.gallery = [id, ...state.gallery.filter((x) => x !== id)];
+    saveGallery();
+  }
+  function removeFromGallery(id) {
+    state.gallery = state.gallery.filter((x) => x !== id);
+    const url = state.thumbs.get(id);
+    if (url) URL.revokeObjectURL(url);
+    state.thumbs.delete(id);
+    saveGallery();
+  }
+
+  function renderGallery() {
+    const q = $("search").value.trim();
+    const items = state.gallery.filter((id) => !q || id.includes(q));
+    const g = $("gallery");
+    g.innerHTML = "";
+    $("count").textContent = state.gallery.length ? "· " + state.gallery.length : "";
+
+    if (!items.length) {
+      const e = document.createElement("div");
+      e.className = "empty";
+      e.textContent = state.gallery.length ? "No photos match that ID." : "No uploads yet. Drop a PNG above to start.";
+      g.appendChild(e);
+      return;
+    }
+
+    items.forEach((id, i) => {
+      const tile = document.createElement("div");
+      tile.className = "tile";
+      tile.style.animationDelay = Math.min(i * 40, 300) + "ms";
+      tile.tabIndex = 0;
+      tile.setAttribute("role", "button");
+      tile.setAttribute("aria-label", "Photo " + id);
+
+      const cached = state.thumbs.get(id);
+      if (cached) {
+        const img = document.createElement("img");
+        img.src = cached;
+        img.alt = "Photo " + id;
+        tile.appendChild(img);
+      } else {
+        const sh = document.createElement("div");
+        sh.className = "shimmer";
+        tile.appendChild(sh);
+        loadThumb(id, tile);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const code = document.createElement("code");
+      code.textContent = "#" + id;
+      const del = document.createElement("button");
+      del.className = "btn small";
+      del.textContent = "Delete";
+      del.addEventListener("click", (e) => { e.stopPropagation(); removePhoto(id); });
+      meta.append(code, del);
+      tile.appendChild(meta);
+
+      tile.addEventListener("click", () => openLightbox(id));
+      tile.addEventListener("keydown", (e) => { if (e.key === "Enter") openLightbox(id); });
+      g.appendChild(tile);
+    });
+  }
+
+  async function loadThumb(id, tile) {
+    try {
+      const blob = await fetchPhoto(id, "thumb");
+      if (!blob) { // gone from the store (deleted elsewhere): drop it from the list
+        removeFromGallery(id);
+        renderGallery();
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      state.thumbs.set(id, url);
+      if (tile && tile.isConnected) {
+        tile.querySelector(".shimmer")?.remove();
+        const img = document.createElement("img");
+        img.src = url;
+        img.alt = "Photo " + id;
+        tile.prepend(img);
+      }
+    } catch (e) {
+      // Leave the shimmer in place; the store may be down. Retry on next render.
+    }
+  }
+
+  // ---------- actions ----------
+  async function handleFiles(files) {
+    const list = Array.from(files).filter(Boolean);
+    if (!list.length) return;
+    const bar = $("progressBar");
+    $("progress").classList.remove("hidden");
+    let done = 0, ok = 0;
+    for (const file of list) {
+      if (file.type !== "image/png") {
+        toast(file.name + " is not a PNG and was skipped.", "bad");
+        log("Skipped " + file.name + " (not PNG)", "bad");
+        done++; continue;
+      }
+      try {
+        const id = await uploadOne(file);
+        addToGallery(id);
+        ok++;
+        log("Uploaded " + file.name + " as #" + id, "ok");
+        $("photoId").value = id;
+        const url = URL.createObjectURL(file);
+        state.thumbs.set(id, url); // show the original right away; the store copy loads later
+      } catch (e) {
+        toast("Upload failed: " + e.message, "bad");
+        log("Upload failed for " + file.name + ": " + e.message, "bad");
+      }
+      done++;
+      bar.style.width = Math.round((done / list.length) * 100) + "%";
+      renderGallery();
+    }
+    if (ok) toast(ok + " photo" + (ok > 1 ? "s" : "") + " saved", "ok");
+    setTimeout(() => { $("progress").classList.add("hidden"); bar.style.width = "0"; }, 500);
+  }
+
+  async function viewById(id, size) {
+    if (!id) { note($("viewNote"), "Enter a photo ID first.", "bad"); return; }
+    note($("viewNote"), "Loading…");
+    try {
+      const blob = await fetchPhoto(id, size);
+      if (!blob) {
+        setViewer(null, "Not found or deleted.");
+        note($("viewNote"), "Photo " + id + " is not in the store.", "bad");
+        log("View #" + id + " (" + size + "): not found", "bad");
+        return;
+      }
+      setViewer(blob);
+      note($("viewNote"), "Showing " + size + " size of #" + id + ".", "ok");
+      log("Viewed #" + id + " (" + size + ")", "ok");
+    } catch (e) {
+      note($("viewNote"), "View failed: " + e.message, "bad");
+      log("View failed for #" + id + ": " + e.message, "bad");
+    }
+  }
+
+  async function removePhoto(id) {
+    if (!confirm("Delete photo #" + id + "? Both sizes are removed.")) return;
+    try {
+      const result = await deletePhoto(id);
+      removeFromGallery(id);
+      if ($("photoId").value.trim() === id) { setViewer(null, "Deleted."); note($("viewNote"), "", ""); }
+      if (state.lbId === id) closeLightbox();
+      renderGallery();
+      if (result === "deleted") {
+        toast("Photo #" + id + " deleted", "ok");
+        log("Deleted #" + id, "ok");
+      } else {
+        toast("Photo #" + id + " was already gone", "bad");
+        log("Delete #" + id + ": already missing", "info");
+      }
+    } catch (e) {
+      toast("Delete failed: " + e.message, "bad");
+      log("Delete failed for #" + id + ": " + e.message, "bad");
+    }
+  }
+
+  // ---------- lightbox ----------
+  async function openLightbox(id) {
+    state.lbId = id;
+    $("lbCaption").textContent = "photo #" + id + " · full size";
+    $("lbImg").removeAttribute("src");
+    $("lightbox").classList.remove("hidden");
+    try {
+      const blob = await fetchPhoto(id, "full");
+      if (state.lbId !== id) return; // a newer preview was opened meanwhile
+      if (!blob) { $("lbCaption").textContent = "photo #" + id + " · not found"; return; }
+      $("lbImg").src = URL.createObjectURL(blob);
+    } catch (e) {
+      $("lbCaption").textContent = "photo #" + id + " · " + e.message;
+    }
+  }
+  function closeLightbox() {
+    state.lbId = null;
+    $("lightbox").classList.add("hidden");
+    $("lbImg").removeAttribute("src");
+  }
+
+  // ---------- metrics ----------
+  function readCounter(text, name) {
+    const line = text.split("\n").find((l) => l.startsWith(name + " "));
+    return line ? Number(line.split(" ")[1]) : null;
+  }
+  function setRing(ratio) {
+    $("bar").style.strokeDashoffset = String(CIRC * (1 - ratio));
+  }
+  async function refreshMetrics() {
+    try {
+      const res = await fetch(base() + "/metrics", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const text = await res.text();
+      const hits = readCounter(text, "haystack_cache_hits_total");
+      const misses = readCounter(text, "haystack_cache_misses_total");
+      const total = (hits || 0) + (misses || 0);
+      const ratio = total ? hits / total : 0;
+      $("hits").textContent = hits ?? "–";
+      $("misses").textContent = misses ?? "–";
+      $("reads").textContent = total || "–";
+      $("ratio").textContent = total ? Math.round(ratio * 100) + "%" : "–";
+      $("updated").textContent = stamp();
+      setRing(ratio);
+      note($("metricsNote"), "", "");
+    } catch (e) {
+      note($("metricsNote"), "Metrics unavailable: " + e.message, "bad");
+    }
+  }
+
+  // ---------- wiring ----------
+  const drop = $("drop");
+  drop.addEventListener("click", () => $("file").click());
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("file").click(); } });
+  $("file").addEventListener("change", (e) => { handleFiles(e.target.files); e.target.value = ""; });
+  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("drag"); }));
+  ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("drag"); }));
+  drop.addEventListener("drop", (e) => handleFiles(e.dataTransfer.files));
+  window.addEventListener("dragover", (e) => e.preventDefault()); // don't open dropped files in the tab
+  window.addEventListener("drop", (e) => e.preventDefault());
+
+  $("search").addEventListener("input", renderGallery);
+  $("clearList").addEventListener("click", () => {
+    if (!state.gallery.length) return;
+    if (!confirm("Clear the list on this browser? Photos stay in the store.")) return;
+    state.gallery.forEach((id) => { const u = state.thumbs.get(id); if (u) URL.revokeObjectURL(u); });
+    state.thumbs.clear();
+    state.gallery = [];
+    saveGallery();
+    renderGallery();
+    log("Cleared the local list (store unchanged)", "info");
+  });
+
+  document.querySelectorAll("#sizeSeg button").forEach((b) => b.addEventListener("click", () => {
+    state.size = b.dataset.size;
+    document.querySelectorAll("#sizeSeg button").forEach((x) => x.classList.toggle("on", x === b));
+  }));
+  $("viewBtn").addEventListener("click", () => viewById($("photoId").value.trim(), state.size));
+  $("photoId").addEventListener("keydown", (e) => { if (e.key === "Enter") viewById($("photoId").value.trim(), state.size); });
+  $("deleteBtn").addEventListener("click", () => {
+    const id = $("photoId").value.trim();
+    if (!id) { note($("viewNote"), "Enter a photo ID first.", "bad"); return; }
+    removePhoto(id);
+  });
+
+  $("metricsBtn").addEventListener("click", refreshMetrics);
+  $("auto").addEventListener("change", (e) => {
+    clearInterval(state.autoTimer);
+    if (e.target.checked) { refreshMetrics(); state.autoTimer = setInterval(refreshMetrics, 5000); }
+  });
+  $("clearLog").addEventListener("click", () => { $("log").innerHTML = '<li class="empty-log">Nothing yet. Uploads, views and deletes appear here.</li>'; });
+
+  $("lbClose").addEventListener("click", closeLightbox);
+  $("lightbox").addEventListener("click", (e) => { if (e.target.id === "lightbox") closeLightbox(); });
+  $("lbDelete").addEventListener("click", () => { if (state.lbId) removePhoto(state.lbId); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.lbId !== null) closeLightbox(); });
+
+  $("api").addEventListener("change", async () => {
+    await checkHealth();
+    if ($("auto").checked) refreshMetrics();
+  });
+
+  // ---------- start ----------
+  renderGallery();
+  checkHealth().then(() => refreshMetrics());
+  setInterval(checkHealth, 15000);
+})();
+</script>
+</body>
+</html>

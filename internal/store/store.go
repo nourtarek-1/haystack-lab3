@@ -5,7 +5,8 @@ package store
 
 import (
 	"os"
-	"sync" // provides the read/write lock
+	"sync"        // provides the read/write lock
+	"sync/atomic" // counters for /metrics, safe to read without the lock
 
 	"haystack/store/internal/index"
 	"haystack/store/internal/volume"
@@ -20,6 +21,11 @@ type Store struct {
 	idx *index.Index
 
 	path string // the volume file's path, needed for the swap during compaction
+
+	// Counters for /metrics. They are atomic, so reads don't need the write lock.
+	reads       atomic.Uint64 // photo reads that went to the volume file
+	diskReads   atomic.Uint64 // read operations on the volume file
+	compactions atomic.Uint64 // compactions that finished
 
 	// Compaction state. These fields are only meaningful while compacting is true.
 	compacting  bool           // true while a compaction is running
@@ -141,6 +147,8 @@ func (s *Store) Get(id uint64, variant uint8) ([]byte, bool, error) {
 
 	// Read the record at its offset. The _ ignores the header,
 	// because this function only needs the data.
+	s.reads.Add(1)     // one photo read
+	s.diskReads.Add(1) // one read operation on the volume file
 	_, data, err := s.r.ReadAt(loc.Offset)
 	if err != nil {
 		return nil, false, err
@@ -164,6 +172,8 @@ func (s *Store) GetWithCookie(id uint64, variant uint8, cookie uint32) ([]byte, 
 
 	// Read the record. The header holds the cookie saved with the photo,
 	// and the data holds the bytes we want to return.
+	s.reads.Add(1)     // one photo read
+	s.diskReads.Add(1) // one read operation on the volume file
 	h, data, err := s.r.ReadAt(loc.Offset)
 	if err != nil {
 		return nil, false, err
