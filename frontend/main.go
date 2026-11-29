@@ -239,7 +239,19 @@ func (s *server) handleUploadPhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-		a, err := assignInDirectory(r, s.cfg.dirURL)
+	// Make the WebP thumbnail and full size once, before reserving an id.
+	v, err := makeVariants(data)
+	if errors.Is(err, errNotImage) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		log.Printf("resize failed: %v", err)
+		http.Error(w, "could not process image", http.StatusInternalServerError)
+		return
+	}
+
+	a, err := assignInDirectory(r, s.cfg.dirURL)
 	if err != nil {
 		log.Printf("assign failed: %v", err)
 		http.Error(w, "directory unavailable", http.StatusServiceUnavailable)
@@ -248,7 +260,7 @@ func (s *server) handleUploadPhoto(w http.ResponseWriter, r *http.Request) {
 
 	// Paper: the web server writes to every physical volume; all must succeed.
 	for _, name := range a.Replicas {
-		if err := writeToStore(r, storeURL(name), a.ID, data); err != nil {
+		if err := writeToStore(r, storeURL(name), a.ID, v); err != nil {
 			log.Printf("write to %s failed: %v", name, err)
 			http.Error(w, "store write failed", http.StatusServiceUnavailable)
 			return // not committed, so no reference to missing bytes
@@ -468,13 +480,11 @@ func fetchFromStores(r *http.Request, stores []string, id, size string) ([]byte,
 }
 
 // writeToStore sends both sizes of the photo to one store.
-func writeToStore(r *http.Request, store, id string, data []byte) error {
-	for _, size := range []string{"thumb", "full"} {
-		if err := writeSize(r, store, id, size, data); err != nil {
-			return err
-		}
+func writeToStore(r *http.Request, store, id string, v variants) error {
+	if err := writeSize(r, store, id, "thumb", v.thumb); err != nil {
+		return err
 	}
-	return nil
+	return writeSize(r, store, id, "full", v.full)
 }
 
 // writeSize sends one size of the photo to one store.
@@ -485,7 +495,7 @@ func writeSize(r *http.Request, store, id, size string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "image/png")
+	req.Header.Set("Content-Type", "image/webp")
 
 	resp, err := writeClient.Do(req)
 	if err != nil {
