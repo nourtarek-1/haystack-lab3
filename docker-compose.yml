@@ -14,6 +14,17 @@ services:
       timeout: 3s
       retries: 10
 
+  directory-cache:
+    image: redis:7
+    container_name: directory-cache
+    networks:
+      - haystack_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   directory-db-data:
 

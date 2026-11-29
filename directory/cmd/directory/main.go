@@ -4,13 +4,17 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
+	"time"
 
+	"github.com/redis/go-redis/v9"
+
+	"haystack/directory/internal/api"
 	"haystack/directory/internal/db"
 	"haystack/directory/internal/photos"
 )
 
-// fakeStores pretends to be the photo stores. It prints each write
-// instead of storing bytes, so the directory can be tested alone.
+// fakeStores stands in for the photo stores until Member 3's client exists.
 type fakeStores struct{}
 
 func (fakeStores) Put(ctx context.Context, store string, id int64, data []byte) error {
@@ -26,10 +30,12 @@ func main() {
 	}
 	defer pool.Close()
 
-	up := photos.NewUploader(photos.NewRepo(pool), fakeStores{}, "store1", "store2")
-	id, err := up.Upload(ctx, []byte("fake photo bytes"))
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Println("uploaded id", id)
+	repo := photos.NewRepo(pool)
+	rdb := redis.NewClient(&redis.Options{Addr: "directory-cache:6379"})
+	up := photos.NewUploader(repo, fakeStores{}, "store1", "store2")
+	look := photos.NewLookup(repo, rdb, 5*time.Minute)
+
+	srv := api.New(up, look, pool)
+	log.Println("directory listening on :8081")
+	log.Fatal(http.ListenAndServe(":8081", srv.Routes()))
 }
