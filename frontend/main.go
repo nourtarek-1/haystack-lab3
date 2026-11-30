@@ -65,7 +65,7 @@ var (
 // ---------------------------------------------------------------------------
 
 var (
-	dirClient    = &http.Client{Timeout: 1 * time.Second}
+	dirClient    = &http.Client{Timeout: 3 * time.Second}
 	storeClient  = &http.Client{Timeout: 500 * time.Millisecond}
 	writeClient  = &http.Client{Timeout: 10 * time.Second}
 	healthClient = &http.Client{Timeout: 300 * time.Millisecond}
@@ -151,14 +151,31 @@ func newServer(cfg config) *server {
 	return &server{cfg: cfg, rdb: rdb}
 }
 
-func (s *server) routes() *http.ServeMux {
+func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.HandleFunc("GET /photos/{id}", s.handleGetPhoto)
 	mux.HandleFunc("POST /photos", s.handleUploadPhoto)
 	mux.HandleFunc("DELETE /photos/{id}", s.handleDeletePhoto)
-	return mux
+	return withCORS(mux)
+}
+
+// withCORS lets the web page (web/index.html, opened from a file or another
+// origin) call the API. Browsers send an OPTIONS "preflight" before a POST with
+// Content-Type image/png or a DELETE; it is answered here, before the mux would
+// reject it with 405.
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func main() {

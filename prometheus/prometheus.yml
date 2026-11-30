@@ -9,3 +9,7 @@ scrape_configs:
   - job_name: stores
     static_configs:
       - targets: ["store1:8080", "store2:8080"]
+
+  - job_name: directory
+    static_configs:
+      - targets: ["directory:8081"]

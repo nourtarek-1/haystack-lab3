@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -54,7 +55,21 @@ func (a *API) Routes() http.Handler {
 	mux.HandleFunc("GET /internal/photos/{id}", a.lookup)
 	mux.HandleFunc("DELETE /internal/photos/{id}", a.remove)
 	mux.HandleFunc("GET /healthz", a.healthz)
+	mux.HandleFunc("GET /metrics", a.metrics)
 	return mux
+}
+
+// metrics reports the directory cache's hits and misses in Prometheus text
+// format. The names differ from the frontend's photo-cache counters
+// (haystack_cache_*), so the two caches can be told apart.
+func (a *API) metrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	fmt.Fprintf(w, "# HELP haystack_directory_cache_hits_total Lookups answered by the directory cache.\n")
+	fmt.Fprintf(w, "# TYPE haystack_directory_cache_hits_total counter\n")
+	fmt.Fprintf(w, "haystack_directory_cache_hits_total %d\n", a.look.Hits.Load())
+	fmt.Fprintf(w, "# HELP haystack_directory_cache_misses_total Lookups that went to PostgreSQL.\n")
+	fmt.Fprintf(w, "# TYPE haystack_directory_cache_misses_total counter\n")
+	fmt.Fprintf(w, "haystack_directory_cache_misses_total %d\n", a.look.Misses.Load())
 }
 
 // assign reserves an ID and picks the stores. The ID stays pending until commit.

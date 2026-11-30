@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -28,6 +29,20 @@ func (r *Repo) ReserveID(ctx context.Context) (int64, error) {
 	err := r.pool.QueryRow(ctx,
 		"INSERT INTO pending_ids (id) SELECT nextval('photos_id_seq') RETURNING id").Scan(&id)
 	return id, err
+}
+
+// SweepPending removes IDs that were assigned but never committed, once they
+// are older than maxAge. Such an upload has failed or been abandoned. The ID
+// is never reused (it came from the sequence), so removing the row is safe;
+// a late commit for it is rejected as never assigned.
+func (r *Repo) SweepPending(ctx context.Context, maxAge time.Duration) (int64, error) {
+	tag, err := r.pool.Exec(ctx,
+		"DELETE FROM pending_ids WHERE created_at < now() - make_interval(secs => $1)",
+		maxAge.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("sweep pending ids: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // Commit moves a pending ID into photos. It runs in one transaction, so an ID

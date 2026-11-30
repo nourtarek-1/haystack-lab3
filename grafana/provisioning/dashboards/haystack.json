@@ -82,6 +82,22 @@
           "legendFormat": "disk ops / read"
         }
       ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Directory cache hit rate",
+      "gridPos": { "x": 0, "y": 18, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0, "max": 1 }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "prometheus", "uid": "prometheus" },
+          "expr": "rate(haystack_directory_cache_hits_total[1m]) / (rate(haystack_directory_cache_hits_total[1m]) + rate(haystack_directory_cache_misses_total[1m]))",
+          "legendFormat": "directory hit rate"
+        }
+      ]
     }
   ]
 }
