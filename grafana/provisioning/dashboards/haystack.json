@@ -70,7 +70,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Disk reads per photo read (needs store metric)",
+      "title": "Disk reads per photo read",
       "gridPos": { "x": 12, "y": 9, "w": 12, "h": 9 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": { "defaults": { "min": 0 }, "overrides": [] },

@@ -49,9 +49,16 @@ var (
 		Help: "The total number of cache misses",
 	})
 	readLatency = promauto.NewHistogram(prometheus.HistogramOpts{
-		Name:    "haystack_read_latency_seconds",
-		Help:    "The latency of read operations in seconds",
-		Buckets: prometheus.DefBuckets,
+		Name: "haystack_read_latency_seconds",
+		Help: "The latency of read operations in seconds",
+		// Cache hits take about a millisecond, so the default buckets (smallest
+		// 5 ms) would put almost every read in one bucket and make p50/p99
+		// meaningless. These are fine at the low end and still reach the
+		// seconds a read takes while the cache is down or a store times out.
+		Buckets: []float64{
+			.00025, .0005, .001, .002, .003, .005, .0075, .01, .015, .025,
+			.05, .1, .25, .5, 1, 2.5, 5,
+		},
 	})
 	writeLatency = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name:    "haystack_write_latency_seconds",
