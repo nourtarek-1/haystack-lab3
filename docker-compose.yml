@@ -1,6 +1,5 @@
 services:
   # Directory: maps photo ids to their store replicas (PostgreSQL + Redis cache).
-  # ./fakedirectory is an in-memory stand-in with the same API, for local tests.
   directory:
     build: ./directory
     container_name: directory
@@ -54,9 +53,9 @@ services:
       retries: 10
 
   # Photo stores: append-only volume file on each store's own Docker volume,
-  # so data survives restarts. ./fakestore is an in-memory stand-in for local tests.
+  # so data survives restarts.
   store1:
-    build: .
+    build: ./store
     container_name: store1
     volumes:
       - store1_data:/data
@@ -68,7 +67,7 @@ services:
       retries: 10
 
   store2:
-    build: .
+    build: ./store
     container_name: store2
     volumes:
       - store2_data:/data
