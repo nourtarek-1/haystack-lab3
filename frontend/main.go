@@ -79,7 +79,7 @@ type config struct {
 	cacheAddr string
 	cacheTTL  time.Duration
 	dirURL    string
-	stores    []string
+	stores    map[string]string // store name (as the directory records it) -> base URL
 }
 
 // loadConfig reads all settings from environment variables and exits on error.
@@ -88,7 +88,7 @@ func loadConfig() config {
 		cacheAddr: mustEnv("CACHE_ADDR"),
 		cacheTTL:  defaultCacheTTL,
 		dirURL:    mustEnv("DIRECTORY_URL"),
-		stores:    strings.Split(mustEnv("STORE_URLS"), ","),
+		stores:    parseStores(mustEnv("STORES")),
 	}
 
 	if v := os.Getenv("CACHE_TTL"); v != "" {
@@ -99,6 +99,28 @@ func loadConfig() config {
 		cfg.cacheTTL = d
 	}
 	return cfg
+}
+
+// parseStores reads STORES, a comma-separated list of name=url pairs, e.g.
+// "store1=http://store1:8080,store2=http://192.168.1.20:8080".
+// The names must match the ones the directory hands out.
+func parseStores(v string) map[string]string {
+	m := map[string]string{}
+	for _, pair := range strings.Split(v, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		name, url, ok := strings.Cut(pair, "=")
+		if !ok || name == "" || url == "" {
+			log.Fatalf("bad STORES entry %q, want name=url", pair)
+		}
+		m[name] = strings.TrimRight(url, "/")
+	}
+	if len(m) == 0 {
+		log.Fatal("STORES lists no stores")
+	}
+	return m
 }
 
 func mustEnv(key string) string {
@@ -208,7 +230,7 @@ func (s *server) handleGetPhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := fetchFromStores(r, replicas, id, size)
+	data, err := fetchFromStores(r, s.storeURLs(replicas), id, size)
 	if errors.Is(err, errNotFound) {
 		http.NotFound(w, r)
 		return
@@ -260,7 +282,13 @@ func (s *server) handleUploadPhoto(w http.ResponseWriter, r *http.Request) {
 
 	// Paper: the web server writes to every physical volume; all must succeed.
 	for _, name := range a.Replicas {
-		if err := writeToStore(r, storeURL(name), a.ID, v); err != nil {
+		url, ok := s.cfg.stores[name]
+		if !ok {
+			log.Printf("directory assigned store %q, which is not in STORES", name)
+			http.Error(w, "store write failed", http.StatusServiceUnavailable)
+			return
+		}
+		if err := writeToStore(r, url, a.ID, v); err != nil {
 			log.Printf("write to %s failed: %v", name, err)
 			http.Error(w, "store write failed", http.StatusServiceUnavailable)
 			return // not committed, so no reference to missing bytes
@@ -302,7 +330,7 @@ func (s *server) handleDeletePhoto(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	for _, store := range replicas {
+	for _, store := range s.storeURLs(replicas) {
 		if err := deleteFromStore(r, store, id); err != nil {
 			log.Printf("tombstone on %s failed (ignored): %v", store, err)
 		}
@@ -322,8 +350,20 @@ func writePhoto(w http.ResponseWriter, data []byte) {
 	w.Write(data)
 }
 
-// storeURL turns a store name from the directory ("store1") into a URL.
-func storeURL(name string) string { return "http://" + name + ":8080" }
+// storeURLs turns store names from the directory ("store1") into base URLs
+// using STORES. An unknown name is logged and skipped, so reads still try the
+// other replicas.
+func (s *server) storeURLs(names []string) []string {
+	urls := make([]string, 0, len(names))
+	for _, name := range names {
+		if url, ok := s.cfg.stores[name]; ok {
+			urls = append(urls, url)
+		} else {
+			log.Printf("store %q is not in STORES, skipping it", name)
+		}
+	}
+	return urls
+}
 
 // isHealthy reports whether baseURL/healthz answers 200 OK.
 func isHealthy(ctx context.Context, baseURL string) bool {
@@ -339,7 +379,7 @@ func isHealthy(ctx context.Context, baseURL string) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-func anyStoreHealthy(ctx context.Context, stores []string) bool {
+func anyStoreHealthy(ctx context.Context, stores map[string]string) bool {
 	for _, s := range stores {
 		if isHealthy(ctx, s) {
 			return true
@@ -352,7 +392,7 @@ func anyStoreHealthy(ctx context.Context, stores []string) bool {
 // Directory client
 // ---------------------------------------------------------------------------
 
-// lookupReplicas asks the directory where a photo lives.
+// lookupReplicas asks the directory where a photo lives and returns the store names.
 func lookupReplicas(r *http.Request, dir, id string) ([]string, error) {
 	req, _ := http.NewRequestWithContext(r.Context(), "GET", dir+"/internal/photos/"+id, nil)
 	resp, err := dirClient.Do(req)
@@ -375,7 +415,7 @@ func lookupReplicas(r *http.Request, dir, id string) ([]string, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&loc); err != nil {
 		return nil, err
 	}
-	return []string{storeURL(loc.ReplicaA), storeURL(loc.ReplicaB)}, nil
+	return []string{loc.ReplicaA, loc.ReplicaB}, nil
 }
 
 // assignment is the directory's answer to "where should this photo go?"

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -22,7 +23,11 @@ func main() {
 	defer pool.Close()
 
 	repo := photos.NewRepo(pool)
-	rdb := redis.NewClient(&redis.Options{Addr: "directory-cache:6379"})
+	cacheAddr := os.Getenv("CACHE_ADDR")
+	if cacheAddr == "" {
+		cacheAddr = "directory-cache:6379"
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: cacheAddr})
 	look := photos.NewLookup(repo, rdb, 5*time.Minute)
 
 	srv := api.New(repo, look, pool)

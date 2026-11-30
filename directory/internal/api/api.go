@@ -5,15 +5,37 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"haystack/directory/internal/photos"
 )
 
-// replicaSet is where every new photo is stored. Later this can come from haystack.env.
-var replicaSet = []string{"store1", "store2"}
+// replicaSet is where every new photo is stored: the logical store names from
+// STORES (comma-separated). The directory records names, not addresses, so a
+// store can move to another host without rewriting rows; the frontend maps
+// each name to an address.
+var replicaSet = replicaSetFromEnv()
+
+func replicaSetFromEnv() []string {
+	v := os.Getenv("STORES")
+	if v == "" {
+		return []string{"store1", "store2"} // single-machine Compose default
+	}
+	var names []string
+	for _, name := range strings.Split(v, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		log.Fatalf("STORES=%q lists no store names", v)
+	}
+	return names
+}
 
 type API struct {
 	repo *photos.Repo

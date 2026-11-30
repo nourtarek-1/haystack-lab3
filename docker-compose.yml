@@ -5,6 +5,13 @@ services:
     container_name: directory
     env_file:
       - haystack.env
+    environment:
+      # Logical store names every new photo is written to. Addresses live in the
+      # frontend's STORES, so a store can move hosts without changing the directory.
+      - STORES=store1,store2
+      - CACHE_ADDR=directory-cache:6379
+      # Optional: DATABASE_URL=postgres://user:pass@host:5432/directory to use a
+      # Postgres on another host instead of the directory-db container.
     restart: on-failure
     networks:
       - haystack_net
@@ -29,7 +36,9 @@ services:
     environment:
       - CACHE_ADDR=cache1:6379
       - DIRECTORY_URL=http://directory:8081
-      - STORE_URLS=http://store1:8080,http://store2:8080
+      # name=url for every store the directory may name. To run a store on another
+      # laptop, point its URL there, e.g. store2=http://192.168.1.20:8080
+      - STORES=store1=http://store1:8080,store2=http://store2:8080
       - CACHE_TTL=10m
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
@@ -103,6 +112,30 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Monitoring: Prometheus scrapes /metrics from the frontend and stores every 5 s
+  # (see prometheus/readme); Grafana draws the provisioned Haystack dashboard.
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+    networks: [haystack_net]
+    mem_limit: 256m
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: grafana
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true       # no login needed for the demo
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    ports: ["3000:3000"]
+    networks: [haystack_net]
+    depends_on: [prometheus]
+    mem_limit: 256m
 
 volumes:
   directory-db-data:
