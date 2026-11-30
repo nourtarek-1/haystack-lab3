@@ -298,15 +298,21 @@ func (s *server) handleUploadPhoto(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Paper: the web server writes to every physical volume; all must succeed.
+	// written holds every store that may have bytes for this id, including one
+	// that failed after accepting the thumbnail, so a failure can roll them back.
+	var written []string
 	for _, name := range a.Replicas {
 		url, ok := s.cfg.stores[name]
 		if !ok {
 			log.Printf("directory assigned store %q, which is not in STORES", name)
+			s.rollbackUpload(r, a.ID, written)
 			http.Error(w, "store write failed", http.StatusServiceUnavailable)
 			return
 		}
+		written = append(written, url)
 		if err := writeToStore(r, url, a.ID, v); err != nil {
 			log.Printf("write to %s failed: %v", name, err)
+			s.rollbackUpload(r, a.ID, written)
 			http.Error(w, "store write failed", http.StatusServiceUnavailable)
 			return // not committed, so no reference to missing bytes
 		}
@@ -314,12 +320,32 @@ func (s *server) handleUploadPhoto(w http.ResponseWriter, r *http.Request) {
 
 	if err := commitInDirectory(r, s.cfg.dirURL, a); err != nil {
 		log.Printf("commit %s failed: %v", a.ID, err)
+		s.rollbackUpload(r, a.ID, written)
 		http.Error(w, "directory commit failed", http.StatusServiceUnavailable)
 		return
 	}
 	id := a.ID
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]string{"id": id})
+}
+
+// rollbackUpload is a best-effort cleanup after a failed upload: it tombstones
+// the id on every store that may already hold its needles, so compaction can
+// reclaim the space. Errors are only logged; the directory never committed the
+// id, so leftover bytes are never served. It runs on a detached context so a
+// client that has already disconnected doesn't cancel the cleanup.
+func (s *server) rollbackUpload(r *http.Request, id string, stores []string) {
+	if len(stores) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+	defer cancel()
+	rr := r.WithContext(ctx)
+	for _, store := range stores {
+		if err := deleteFromStore(rr, store, id); err != nil {
+			log.Printf("rollback of %s on %s failed (ignored): %v", id, store, err)
+		}
+	}
 }
 
 // handleDeletePhoto marks the photo deleted in the directory, removes it from

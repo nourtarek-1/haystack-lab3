@@ -383,8 +383,10 @@ grafana/provisioning/    data source and the Haystack dashboard
   the connection 5 times before giving up.
 - A read that is in progress during a delete can put the photo back in the
   cache, so it may be served until the cache TTL (10 min) expires.
-- If an upload fails after one store has the photo, those bytes stay on that
-  store; they are never served, and compaction does not remove them.
+- If an upload fails after a store has accepted the photo, the frontend sends a
+  best-effort `DELETE /needles/{id}` to those stores so compaction can reclaim
+  the bytes. If that cleanup also fails (for example the store is unreachable),
+  the bytes stay; they are never served, because the id was not committed.
   Unfinished upload ids are removed from the directory after 10 minutes.
 - Photo ids are sequential and the needle cookie is not checked, so ids can be
   guessed.
