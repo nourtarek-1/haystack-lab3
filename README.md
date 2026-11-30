@@ -92,8 +92,7 @@ docker compose ps                       # every container "Up", most "(healthy)"
 curl http://localhost:8080/healthz      # ok
 ```
 
-> `http://localhost:8080/` itself returns **404**. That is expected: the frontend
-> is an API only. Use the endpoints below, or the web page in `web/index.html`.
+> Use the endpoints below, or the web page in `web/index.html`.
 
 ### Public API (port 8080)
 
@@ -234,8 +233,7 @@ More detail is in `prometheus/readme`.
 ## Test Grafana
 
 Open **http://localhost:3000** (no login), then *Dashboards → Haystack*, or go
-straight to **http://localhost:3000/d/haystack**. Set the time range (top right)
-to *Last 15 minutes*.
+straight to **http://localhost:3000/d/haystack**.
 
 The dashboard has five panels:
 
