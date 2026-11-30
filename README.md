@@ -18,6 +18,7 @@ directory.
 - [Test the web interface (`web/index.html`)](#test-the-web-interface-webindexhtml)
 - [Test Prometheus](#test-prometheus)
 - [Test Grafana](#test-grafana)
+- [Failure test script](#failure-test-script)
 - [Failure tests by hand](#failure-tests-by-hand)
 - [Run across two laptops](#run-across-two-laptops)
 - [Unit tests](#unit-tests)
@@ -283,6 +284,32 @@ The dashboard is stored in `grafana/provisioning/dashboards/haystack.json` and
 loaded on start. Changes made only in the Grafana UI are lost when the container
 is recreated; see `grafana/readme` to export them back to the file.
 
+## Failure test script
+
+`failure_test.py` runs the three failures from section 6 of the lab while a
+background reader keeps reading photos through the front end. Unlike the course
+checker, it does not retry reads, so every failed read is counted, and it reads
+straight from the restarted store to show that it rebuilt its index.
+
+```bash
+python3 failure_test.py                         # all three, about 1 minute
+python3 failure_test.py --only cache-kill       # store-kill, cache-kill or partition
+python3 failure_test.py --json failures.json    # also save the results
+```
+
+It reads its defaults from `haystack.env`, uploads 20 test photos, and deletes
+them at the end. Each failure prints reads, errors and p50/p99/max latency for
+four phases (before, during, healing, after), then its checks:
+
+| Failure | Checks |
+|---|---|
+| `store-kill` | No read errors in any phase; `store1` is healthy again; every photo can be read directly from `store1` and matches; a photo deleted before the kill is still 404 on `store1`; uploads work again |
+| `cache-kill` | No read errors; reads are served while `cache1` is down (slower, about 0.9 s each); `haystack_cache_hits_total` rises again after it restarts |
+| `partition` | No read errors; the front end reaches `store1` again after reconnecting; a new upload reaches `store1`. An upload during the cut returns 503, by design |
+
+The script exits with status 1 if any check fails. Run it with a load on
+Grafana open to see each failure on the graphs.
+
 ## Failure tests by hand
 
 The checker runs these automatically; these commands let you show them live.
@@ -352,6 +379,7 @@ docker compose down -v     # also delete all photos, the directory database and 
 docker-compose.yml       starts the whole system on one machine
 haystack.env             PostgreSQL settings and the checker's values
 haystack_check.py        course test script
+failure_test.py          our failure tests (store kill, cache kill, partition)
 frontend/                public API: upload, read, delete, resizing, photo cache
 directory/               photo id -> store names; PostgreSQL + Redis
 store/                   needle format, volume files, in-memory index, compaction
@@ -379,8 +407,8 @@ grafana/provisioning/    data source and the Haystack dashboard
 
 - Uploads need both stores; while one is down, uploads fail and reads continue.
 - The directory is a single PostgreSQL instance with no replica.
-- While `cache1` is down, each read takes about 3 s: the Redis client retries
-  the connection 5 times before giving up.
+- While `cache1` is down, each read takes about 1 s: the Redis client retries
+  the connection before giving up.
 - A read that is in progress during a delete can put the photo back in the
   cache, so it may be served until the cache TTL (10 min) expires.
 - If an upload fails after a store has accepted the photo, the frontend sends a
