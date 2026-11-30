@@ -100,6 +100,7 @@ curl http://localhost:8080/healthz      # ok
 | Request | Response |
 |---|---|
 | `POST /photos` with PNG bytes, `Content-Type: image/png` | `201` and `{"id": "<id>"}` |
+| `GET /photos?ids=1,2,3` (at most 100 ids) | `200` and `{"photos":[{"id","full","thumb"}],"missing":[...]}`: the frontend asks the directory about each id and returns URLs for the photos that exist (step 1 of the lab's request path) |
 | `GET /photos/{id}?size=full` or `?size=thumb` | `200` and WebP bytes (`image/webp`); `404` if unknown or deleted |
 | `DELETE /photos/{id}` | `204`; later reads return `404` |
 | `GET /healthz` | `200` when the directory and at least one store answer |
@@ -137,6 +138,10 @@ Use `curl.exe` instead of `curl` in PowerShell. `photo.png` is any PNG file.
 ```bash
 # Upload: returns {"id":"42"}
 curl -X POST -H "Content-Type: image/png" --data-binary @photo.png http://localhost:8080/photos
+
+# Ask for a page: URLs for the photos that exist, deleted/unknown ids under "missing"
+curl "http://localhost:8080/photos?ids=42,43"
+# {"photos":[{"id":"42","full":"/photos/42?size=full","thumb":"/photos/42?size=thumb"}],"missing":["43"]}
 
 # Read both sizes; the thumbnail file is much smaller
 curl -o full.webp  "http://localhost:8080/photos/42?size=full"

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -162,6 +163,7 @@ func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.Handle("GET /metrics", promhttp.Handler())
+	mux.HandleFunc("GET /photos", s.handleGetPage)
 	mux.HandleFunc("GET /photos/{id}", s.handleGetPhoto)
 	mux.HandleFunc("POST /photos", s.handleUploadPhoto)
 	mux.HandleFunc("DELETE /photos/{id}", s.handleDeletePhoto)
@@ -207,6 +209,59 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Write([]byte("ok"))
+}
+
+// maxPageIDs caps how many photos one page request may ask about.
+const maxPageIDs = 100
+
+// pagePhoto is one photo on a page: its id and the URLs the client fetches it from.
+type pagePhoto struct {
+	ID    string `json:"id"`
+	Full  string `json:"full"`
+	Thumb string `json:"thumb"`
+}
+
+// handleGetPage is step 1 of the lab's request path: the client asks for a
+// page of photos (GET /photos?ids=1,2,3), the web server consults the
+// directory for each one and returns a URL for every photo that exists.
+// Unknown or deleted ids are listed under "missing". The client then fetches
+// each photo from those URLs (step 2), which go through the cache.
+func (s *server) handleGetPage(w http.ResponseWriter, r *http.Request) {
+	var ids []string
+	seen := map[string]bool{}
+	for _, id := range strings.Split(r.URL.Query().Get("ids"), ",") {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > maxPageIDs {
+		http.Error(w, fmt.Sprintf("at most %d ids per page", maxPageIDs), http.StatusBadRequest)
+		return
+	}
+
+	page := struct {
+		Photos  []pagePhoto `json:"photos"`
+		Missing []string    `json:"missing"`
+	}{Photos: []pagePhoto{}, Missing: []string{}}
+
+	for _, id := range ids {
+		_, err := lookupReplicas(r, s.cfg.dirURL, id)
+		if errors.Is(err, errNotFound) {
+			page.Missing = append(page.Missing, id)
+			continue
+		}
+		if err != nil {
+			http.Error(w, "directory unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		u := "/photos/" + url.PathEscape(id)
+		page.Photos = append(page.Photos, pagePhoto{ID: id, Full: u + "?size=full", Thumb: u + "?size=thumb"})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(page)
 }
 
 // handleGetPhoto serves a photo from the cache, falling back to the directory + stores.

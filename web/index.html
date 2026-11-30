@@ -412,6 +412,7 @@
     size: "full",
     gallery: loadGallery(),   // ids uploaded from this browser, newest first
     thumbs: new Map(),        // id -> object URL of the thumbnail
+    urls: new Map(),          // id -> {full, thumb} URLs from the page endpoint
     autoTimer: null,
     lbId: null,
   };
@@ -501,10 +502,34 @@
 
   // GET /photos/{id}?size=... Returns a Blob, or null when not found or deleted.
   async function fetchPhoto(id, size) {
-    const res = await fetch(base() + "/photos/" + encodeURIComponent(id) + "?size=" + size, { cache: "no-store" });
+    const p = state.urls.get(id);
+    const path = p ? p[size] : "/photos/" + encodeURIComponent(id) + "?size=" + size;
+    const res = await fetch(base() + path, { cache: "no-store" });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error("HTTP " + res.status);
     return res.blob();
+  }
+
+  // GET /photos?ids=... (step 1 of the request path): the server checks each id
+  // with the directory and returns URLs for the photos that still exist.
+  async function fetchPage(ids) {
+    const res = await fetch(base() + "/photos?ids=" + ids.map(encodeURIComponent).join(","), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+  }
+
+  // Load the gallery as a page: drop photos deleted elsewhere, remember URLs.
+  async function loadPage() {
+    if (!state.gallery.length) return;
+    try {
+      const page = await fetchPage(state.gallery.slice(0, 100));
+      page.photos.forEach((p) => state.urls.set(p.id, p));
+      page.missing.forEach((id) => removeFromGallery(id));
+      if (page.missing.length) log("Page: " + page.missing.length + " photo(s) no longer exist", "info");
+      renderGallery();
+    } catch (e) {
+      // Directory or frontend down: keep the list as is; thumbnails retry per photo.
+    }
   }
 
   // DELETE /photos/{id}. Expects 204. Returns "deleted" or "missing".
@@ -781,6 +806,7 @@
 
   // ---------- start ----------
   renderGallery();
+  loadPage();
   checkHealth().then(() => refreshMetrics());
   setInterval(checkHealth, 15000);
 })();
