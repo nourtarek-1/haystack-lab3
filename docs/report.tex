@@ -1,0 +1,707 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+\usepackage{graphicx}
+\setlength{\parskip}{0.5em}
+\setlength{\parindent}{0pt}
+
+\title{Haystack Photo Store\\Lab 3 Report}
+\author{1- Nour Zeidan 8841\\
+         2- Nour Tarek 9011\\
+         3- Toqa Shalash 8900}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+
+%--------------------------------------------------------------------
+\section{Introduction}
+
+Facebook stores billions of photos. Each photo is small, so the cost of finding a photo can matter as much as the cost of reading it. The Haystack paper (Beaver et al., OSDI 2010) explains how Facebook changed its photo storage to keep this cost low.
+
+The paper's first design stored each photo as an ordinary file on network storage. Reading one photo took several disk operations: one or more to find the file name, one to read the inode, and one to read the photo. The first two are metadata, and at billions of photos they became the bottleneck. Facebook also relied on content delivery networks to serve most reads, which added cost.
+
+This report describes our system, which follows the idea of the paper without a CDN. Requests enter through an NGINX reverse proxy, which passes them to a Go front end. A directory knows where each photo lives. Photo stores keep the bytes. Each part has its own cache, so most reads never reach a disk.
+
+%--------------------------------------------------------------------
+\section{Background Concepts}
+
+\subsection{Keys and objects}
+An object store keeps blobs of data, each under a key. In our system the key is the photo ID, and the blob is the photo in one size (thumbnail or full). IDs come from a counter, so each ID is unique.
+
+\subsection{Two lookups instead of one}
+A read needs to answer two questions. The directory answers \emph{which stores hold this photo?} The store answers \emph{where in my file are the bytes?} Each answer is small and can be kept in memory, so neither lookup needs a metadata read from disk. As in the paper, the directory answers the first question when the page is built, and the answer is written into the photo's URL, so reading the photo itself does not need the directory.
+
+\subsection{Append-only volume files}
+A store writes each new photo at the end of its volume file and never changes bytes in place. Deleting a photo only marks its record as deleted (a \emph{tombstone}). Later, compaction copies the live records into a new file and drops the deleted ones.
+
+\subsection{Cache-aside}
+A cache holds copies. On a read, the code checks the cache first. On a miss, it reads the real source, returns the answer, and stores a copy for next time. The cache is never the source of truth. It can be emptied at any time without losing data.
+
+%--------------------------------------------------------------------
+\section{System Overview}
+
+Figure~\ref{fig:hosts} shows the parts of the system. Each box runs as a separate container with its own network name and its own disk. Any box can be stopped, restarted, or cut off from the network without the others being changed.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rectangle, rounded corners=2pt, align=center, font=\small,
+              minimum width=2.6cm, minimum height=0.9cm},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  \node[box] (client) at (0,0) {Client\\(browser)};
+  \node[box] (proxy)  at (4,0) {NGINX +\\front end};
+  \node[box] (store1) at (8,0) {Store 1};
+  \node[box] (cache1) at (4,-2.6) {Photo cache\\(Valkey)};
+  \node[box] (store2) at (8,-2.6) {Store 2};
+  \node[box] (dir)    at (0,-2.6) {Directory\\(Go service)};
+  \node[box] (db)     at (-4,-2.6) {PostgreSQL};
+  \node[box] (dcache) at (0,-5.2) {Directory cache\\(Redis)};
+
+  \draw[arr] (client) -- (proxy) node[lbl, midway, above] {requests};
+  \draw[arr] (proxy) -- (store1);
+  \draw[arr] (proxy) -- (store2);
+  \draw[arr] (proxy) -- (cache1) node[lbl, midway, right] {bytes};
+  \draw[arr] (proxy) -- (dir) node[lbl, midway, above, sloped] {lookup};
+  \draw[arr] (dir) -- (db);
+  \draw[arr] (dir) -- (dcache);
+\end{tikzpicture}
+\caption{Parts of the system. NGINX, in front of the Go front end, is the only public entry point. Clients never reach the front end, the directory or the stores directly.}
+\label{fig:hosts}
+\end{figure}
+
+The parts do the following jobs:
+\begin{itemize}[noitemsep]
+  \item \textbf{NGINX:} the reverse proxy and the only published port (8080). It forwards every request to the front end and keeps no data.
+  \item \textbf{Front end:} receives page requests, uploads, reads and deletes, resizes images, checks the photo cache, and calls the directory and the stores.
+  \item \textbf{Directory:} knows which two stores hold each photo, whether it was deleted, and which IDs have been handed out. It keeps its state in PostgreSQL, with a Redis cache in front.
+  \item \textbf{Photo stores:} two stores, each holding a copy of every photo in an append-only volume file, with an index in memory.
+  \item \textbf{Photo cache:} holds recently read photo bytes, so popular photos are served without a store read.
+\end{itemize}
+
+\subsection{Copies}
+Every photo has two copies, one on Store~1 and one on Store~2. Each store holds both sizes of every photo it has. The directory records the two store names, so it always knows where both copies are.
+
+\subsection{NGINX}
+NGINX is the web proxy the browser talks to. Only its port is published, so the front end, the directory and the stores can be reached only inside the Docker network. NGINX passes every request to the front end unchanged. It looks up the front end's address through Docker's DNS every 10 seconds, so it keeps working if the front end container restarts with a new address. It accepts uploads of up to 10~MB, gives up after 2 seconds if the front end cannot be reached, and waits up to 30 seconds for an answer, since resizing a large upload takes time. It logs one line per request with the status and the time taken. NGINX does not cache photos; that is the job of the photo cache.
+
+\subsection{The front end}
+The front end does not keep any photo data of its own. It is a middle person: it takes the request NGINX forwards, asks the other parts what they know, and returns the answer.
+
+For a page, the front end asks the directory about each photo and returns a URL for each one that exists. The URL names the two stores that hold the photo.
+
+For a photo read, the front end follows the steps in Figure~\ref{fig:proxyread}. It always checks the photo cache first, because that is the cheapest answer. Only when the cache does not have the bytes does it read the photo from one of the stores named in the URL, and save a copy in the cache for the next request. The front end waits at most 500~ms for each store. If a store does not answer, or answers with an error, the front end tries the other replica.
+
+For an upload and a delete, the front end coordinates several parts in a fixed order. Those steps are shown in Figures~\ref{fig:upload} and~\ref{fig:delete}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  stepbox/.style={draw, rounded corners=2pt, align=center, font=\small,
+               minimum width=3.2cm, minimum height=0.8cm},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  \node[stepbox] (a) at (0,0)    {GET /photos/id};
+  \node[stepbox] (b) at (4.6,0)  {Bytes in photo cache?};
+  \node[stepbox] (c) at (9.2,0)  {Return bytes to browser};
+  \node[stepbox] (d) at (4.6,-2) {Take the store names from the URL\\(ask the directory if it has none)};
+  \node[stepbox] (e) at (4.6,-4) {Read from one store};
+  \node[stepbox] (f) at (4.6,-6) {Save a copy in the cache};
+  \node[stepbox] (g) at (9.2,-6) {Return bytes to browser};
+
+  \draw[arr] (a) -- (b);
+  \draw[arr] (b) -- node[lbl, midway, above] {yes} (c);
+  \draw[arr] (b) -- node[lbl, midway, right] {no} (d);
+  \draw[arr] (d) -- (e);
+  \draw[arr] (e) -- (f);
+  \draw[arr] (f) -- (g);
+\end{tikzpicture}
+\caption{What the front end does on a photo read. A cache hit ends the work at the first check. A URL from a page names the stores, so the directory is asked only for a bare \texttt{/photos/id}.}
+\label{fig:proxyread}
+\end{figure}
+
+%--------------------------------------------------------------------
+\section{How Requests Flow}
+
+\subsection{Reads}
+A read has two parts, as in the lab's request path. Figure~\ref{fig:read} shows both. Every request from the client goes through NGINX, which is left out of the figure.
+
+\textbf{The page.} The client asks the front end for a page of photos with \texttt{GET /photos?ids=42,43}. The front end asks the directory about each ID; the directory answers from its Redis cache, or from PostgreSQL on a miss. For each photo that exists, the front end returns a URL that carries the photo's two stores, for example \texttt{/photos/42?stores=store1,store2\&size=thumb}. IDs that are unknown or deleted are listed as missing. Our web page loads its gallery this way.
+
+\textbf{The photo.} The client then fetches each URL. The front end checks the photo cache first. If the bytes are there, it returns them and the rest of the path is skipped. On a miss, it reads from one of the stores named in the URL, without asking the directory again, and saves a copy in the cache. A bare \texttt{/photos/42}, which the course checker uses, carries no store names, so on a miss the front end asks the directory first.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  head/.style={draw, rectangle, rounded corners=2pt, align=center, font=\small,
+               minimum width=2.4cm, minimum height=0.8cm},
+  msg/.style={-{Stealth[length=2mm]}, thick},
+  back/.style={-{Stealth[length=2mm]}, thick, dashed},
+  lbl/.style={font=\scriptsize, align=center, inner sep=1pt}]
+  \node[head] (C) at (0,0)    {Client};
+  \node[head] (P) at (4.5,0)  {Front end};
+  \node[head] (D) at (9,0)    {Directory};
+  \node[head] (S) at (13.5,0) {Store};
+  \draw[dashed, gray] (C) -- ++(0,-6);
+  \draw[dashed, gray] (P) -- ++(0,-6);
+  \draw[dashed, gray] (D) -- ++(0,-6);
+  \draw[dashed, gray] (S) -- ++(0,-6);
+
+  \draw[msg]  (0,-1)    -- (4.5,-1)   node[lbl, midway, above] {1. GET /photos?ids=...};
+  \draw[msg]  (4.5,-2)  -- (9,-2)     node[lbl, midway, above] {2. lookup each id};
+  \draw[back] (9,-3)    -- (4.5,-3)   node[lbl, midway, above] {3. replica names};
+  \draw[msg]  (4.5,-4)  -- (13.5,-4)  node[lbl, midway, above] {4. GET from a store named in the URL};
+  \draw[back] (13.5,-5) -- (4.5,-5)   node[lbl, midway, above] {5. bytes};
+  \draw[back] (4.5,-5.9) -- (0,-5.9)  node[lbl, midway, above] {6. image};
+\end{tikzpicture}
+\caption{Read path. Steps 1 to 3 build the page and are the only steps that ask the directory; the page returns URLs that name the stores. The client then requests each URL, and on a cache miss the front end reads from a store named in it (steps 4 to 6). On a cache hit, steps 4 and 5 do not happen. Client requests reach the front end through NGINX, which is not shown.}
+\label{fig:read}
+\end{figure}
+
+\subsection{Uploads}
+Figure~\ref{fig:upload} shows an upload. The order matters. The bytes are written to both stores first, and the directory is told about the photo last. If anything fails before the last step, no record exists, so nobody can read a partial photo.
+
+Before any ID is requested, the front end decodes the image and makes two WebP sizes: a thumbnail of at most 160 pixels on its longest side, and a full size of at most 2048 pixels. A bad image is rejected before it uses an ID.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  head/.style={draw, rectangle, rounded corners=2pt, align=center, font=\small,
+               minimum width=2.6cm, minimum height=0.8cm},
+  msg/.style={-{Stealth[length=2mm]}, thick},
+  back/.style={-{Stealth[length=2mm]}, thick, dashed},
+  lbl/.style={font=\scriptsize, align=center, inner sep=1pt}]
+  \node[head] (P) at (0,0)  {Front end};
+  \node[head] (D) at (5,0)  {Directory};
+  \node[head] (S) at (10,0) {Store 1 and Store 2};
+  \draw[dashed, gray] (P) -- ++(0,-8.2);
+  \draw[dashed, gray] (D) -- ++(0,-8.2);
+  \draw[dashed, gray] (S) -- ++(0,-8.2);
+
+  \draw[msg]  (0,-1)    -- (5,-1)    node[lbl, midway, above] {1. POST assign};
+  \draw[back] (5,-1.9)  -- (0,-1.9)  node[lbl, midway, above] {2. new id, two stores};
+  \draw[msg]  (0,-2.9)  -- (10,-2.9) node[lbl, midway, above] {3. PUT bytes, store 1};
+  \draw[back] (10,-3.7) -- (0,-3.7)  node[lbl, midway, above] {4. 201};
+  \draw[msg]  (0,-4.6)  -- (10,-4.6) node[lbl, midway, above] {5. PUT bytes, store 2};
+  \draw[back] (10,-5.4) -- (0,-5.4)  node[lbl, midway, above] {6. 201};
+  \draw[msg]  (0,-6.3)  -- (5,-6.3)  node[lbl, midway, above] {7. POST commit};
+  \draw[back] (5,-7.1)  -- (0,-7.1)  node[lbl, midway, above] {8. 201};
+\end{tikzpicture}
+\caption{Upload path. The directory records the photo only in step 7, after both copies exist. The client's upload reaches the front end through NGINX, which is not shown.}
+\label{fig:upload}
+\end{figure}
+
+\subsection{Deletes}
+A delete runs in this order. The front end first asks the directory which stores hold the photo. Then the directory marks the photo as deleted. The front end removes both sizes from its cache. Then each store writes a tombstone for both sizes. After that, the photo is gone on every path: the directory leaves it out of new pages and answers 404 for a bare URL, and the stores answer 404 for a URL that names them. If a store cannot be reached in the last step, that store never gets the tombstone. A bare URL is still safe, because the directory says the photo is deleted, but a page URL built before the delete can still read the copy from that store once the cached copy is gone. The store's copy also still counts as live, so compaction does not remove it; we have no repair job that sends missed deletes later.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  stepbox/.style={draw, rounded corners=2pt, align=center, font=\small,
+               minimum width=5.2cm, minimum height=0.9cm},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+  \node[stepbox] (a) at (0,0)    {1. Directory marks photo deleted};
+  \node[stepbox] (b) at (0,-1.8) {2. Front end evicts both sizes from cache};
+  \node[stepbox] (c) at (0,-3.6) {3. Each store writes a tombstone};
+  \node[stepbox] (d) at (0,-5.4) {4. Compaction drops the bytes later};
+  \draw[arr] (a) -- (b);
+  \draw[arr] (b) -- (c);
+  \draw[arr] (c) -- (d);
+\end{tikzpicture}
+\caption{Delete order. Steps 1 and 2 hide the photo from new pages, bare URLs and the cache. Step 3 makes the stores refuse it too. Step 4 frees the disk space.}
+\label{fig:delete}
+\end{figure}
+
+\subsection{What is stored on disk}
+Figure~\ref{fig:record} shows one record in a store's volume file. The header is 32 bytes. The checksum protects the image bytes, and the deleted flag is stored in the file itself, so a restart keeps deleted photos deleted.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  f/.style={draw, rectangle, align=center, font=\scriptsize, inner sep=1pt, minimum height=1cm}]
+  \node[f, minimum width=1.3cm] (a) at (0,0) {magic\\4 B};
+  \node[f, minimum width=1.3cm, right=0cm of a] (b) {key\\8 B};
+  \node[f, minimum width=1.3cm, right=0cm of b] (c) {variant\\1 B};
+  \node[f, minimum width=1.3cm, right=0cm of c] (d) {flags\\1 B};
+  \node[f, minimum width=1.3cm, right=0cm of d] (e) {reserved\\2 B};
+  \node[f, minimum width=1.3cm, right=0cm of e] (g) {cookie\\4 B};
+  \node[f, minimum width=1.3cm, right=0cm of g] (h) {size\\4 B};
+  \node[f, minimum width=1.3cm, right=0cm of h] (i) {checksum\\4 B};
+  \node[f, minimum width=1.3cm, right=0cm of i] (j) {padding\\4 B};
+  \node[f, minimum width=3cm, right=0cm of j, fill=gray!15] (k) {image bytes\\N B};
+  \node[font=\small, below=0.3cm of b] {header, 32 bytes};
+  \node[font=\small, below=0.3cm of k] {payload};
+\end{tikzpicture}
+\caption{Record layout in a store's volume file. A flag bit of 1 means the photo is deleted.}
+\label{fig:record}
+\end{figure}
+
+%--------------------------------------------------------------------
+\section{The Photo Store}
+
+Each store is a Go program with one job: keep the bytes of photos and return them when asked. It keeps everything in two places. The first is a volume file on disk, which holds the records one after another. The second is an index in memory, which tells the store where each record starts.
+
+\subsection{The volume file}
+The volume file is only added to. A new photo is written at the end of the file. The store never goes back to change old bytes. This makes writes simple and safe, because a half-written record can only appear at the end, where the restart check will find it.
+
+Each record starts with a 32-byte header. In plain words, the header says:
+\begin{itemize}[noitemsep]
+  \item \textbf{magic:} a fixed number that marks the start of a record, so the store can tell a real record from garbage.
+  \item \textbf{key:} the photo ID.
+  \item \textbf{variant:} 0 for the thumbnail, 1 for the full size.
+  \item \textbf{flags:} one bit that says whether the photo was deleted.
+  \item \textbf{cookie:} a field kept for the paper's design. We write 0 and do not check it.
+  \item \textbf{size:} how many bytes of image follow the header.
+  \item \textbf{checksum:} a code computed from the image bytes, used to catch corruption.
+\end{itemize}
+Figure~\ref{fig:volume} shows three records in a file. The third record has its deleted bit set, so it is a tombstone.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  rec/.style={draw, rectangle, font=\scriptsize, align=center, minimum height=1.1cm, minimum width=2.5cm},
+  dead/.style={rec, fill=gray!30},
+  lbl/.style={font=\small}]
+  \node[rec] (r1) at (0,0)   {header\\photo 1, thumb};
+  \node[rec] (r2) at (2.6,0) {header\\photo 1, full};
+  \node[dead] (r3) at (5.2,0) {header\\photo 2, thumb\\(deleted)};
+  \node[rec] (r4) at (7.8,0) {header\\photo 3, thumb};
+  \node[lbl, above=0.4cm of r1, xshift=2.3cm] {volume file, written left to right};
+  \node[font=\small, below=0.5cm of r2] {new photos are always added at the right end};
+\end{tikzpicture}
+\caption{The volume file. Records are added at the end. A deleted record stays in the file until compaction.}
+\label{fig:volume}
+\end{figure}
+
+\subsection{The index in memory}
+The index is a table kept in memory. Its key is the pair (photo ID, variant). For each key it stores where the record starts in the file, how many image bytes it holds, and whether it was deleted, so the store knows exactly where to read and how many bytes to read without looking at the disk first. This is the paper's \emph{in-memory mapping}; nothing in it is saved to disk.
+Table~\ref{tab:index} shows the index for the file in Figure~\ref{fig:volume}.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{llrrl}
+\toprule
+Key (ID, variant) & Record & Offset (bytes) & Size (bytes) & Deleted \\
+\midrule
+(1, thumb) & record 1 & 0        & 2{,}500  & no  \\
+(1, full)  & record 2 & 2{,}532  & 60{,}000 & no  \\
+(2, thumb) & record 3 & 62{,}564 & 3{,}000  & yes \\
+(3, thumb) & record 4 & 65{,}596 & 2{,}800  & no  \\
+\bottomrule
+\end{tabular}
+\caption{The index for the file in Figure~\ref{fig:volume}. Each offset is the previous offset plus the 32-byte header plus the previous size, so the store can jump straight to a record.}
+\label{tab:index}
+\end{table}
+
+A read is simple. The store looks up the key in the index, which is a memory operation and costs no disk read. It then reads that one record from the file, which is one disk read. This is why a read costs one disk operation, not several.
+
+\subsection{Writing a photo}
+Figure~\ref{fig:storewrite} shows what the store does when the front end sends a photo. The store writes the record at the end of the file and forces the bytes to disk before it replies. Only then does it add the record to the index and send the 201 reply. If the write or the flush fails, the store truncates the file back to where it was, so no half record is left behind and the next record starts in the right place.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  stepbox/.style={draw, rounded corners=2pt, align=center, font=\small,
+               minimum width=5.2cm, minimum height=0.9cm},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+  \node[stepbox] (a) at (0,0)    {1. Front end sends PUT bytes};
+  \node[stepbox] (b) at (0,-1.8) {2. Append record to end of file};
+  \node[stepbox] (c) at (0,-3.6) {3. Flush to disk (sync)};
+  \node[stepbox] (d) at (0,-5.4) {4. Add to index in memory};
+  \node[stepbox] (e) at (0,-7.2) {5. Reply 201 Created};
+  \draw[arr] (a) -- (b);
+  \draw[arr] (b) -- (c);
+  \draw[arr] (c) -- (d);
+  \draw[arr] (d) -- (e);
+\end{tikzpicture}
+\caption{Write path in a store. The index is updated only after the bytes are safely on disk.}
+\label{fig:storewrite}
+\end{figure}
+
+\subsection{Reading a photo}
+A read follows the index. The store looks up the key in memory, which needs no disk access. If the key is missing or marked deleted, the store answers 404 at once. Otherwise it reads the header and the image bytes in one read call at the offset from the index, since the index already knows the size. It then checks the magic number, the checksum, and that the header's photo ID and variant match the request, so it can never return damaged bytes or a different photo. If a check fails, it answers 503 and the front end reads the other copy. The store never scans the file to answer a read.
+
+\subsection{Concurrency and ordering}
+Each store has one read--write lock. Reads take the shared lock, so many reads run at once. Uploads, deletes and each compaction step take the exclusive lock, because they change the end of the file or the index. Every change goes to the file first and to the index second: a new record is written and flushed before it is added to the index, and a delete writes the flag byte in the file and flushes it before the index is marked. If the store stops between the two, the restart scan rebuilds the index from the file, so the index never points at bytes that are not on disk and a deleted photo never comes back.
+
+%--------------------------------------------------------------------
+\section{Design Decisions and Trade-offs}
+
+\subsection{NGINX in front of the Go front end}
+The lab asks for a web proxy as the front end. We put NGINX in front of our Go service rather than publishing the Go service itself. NGINX holds the only public port, limits upload size, applies connection and read timeouts, and logs every request, so the Go code only has to handle photo logic. The cost is one more hop on every request and one more container. NGINX does not cache photos, so there is still exactly one photo cache to keep in step with deletes.
+
+\subsection{Directory state in PostgreSQL}
+The paper's directory keeps its mapping in memory and rebuilds it after a restart. We keep the directory's state in PostgreSQL. A restart loses nothing, and the cache starts empty and refills as photos are looked up. The cost is a database read whenever the directory cache misses.
+
+The directory uses two tables. \texttt{photos} holds the ID, the two store names, and the deleted flag. \texttt{pending\_ids} holds IDs that were handed out but not yet committed.
+
+\subsection{Store names in the photo URL}
+As in the paper, the directory is asked when the page is built, and the answer travels in the URL: \texttt{/photos/42?stores=store1,store2\&size=thumb}. A photo read that misses the cache goes straight to those stores. This saves one directory call per cache miss, and photos already on a page can still be read while the directory is down. We tested this by stopping the directory: a first read through a page URL, with nothing in the cache, still returned the image, while a bare URL returned 503.
+
+There are three costs. First, a URL is only valid while the photo stays on those stores; we never move photos between stores, so this holds. Second, a read through a page URL no longer checks the deleted flag in the directory, so deletes depend on the stores' tombstones (see Deletes). Third, the client could edit the store names. The front end only accepts names from its own list of stores and answers 400 for anything else, so a client cannot make it fetch from another host. A bare \texttt{/photos/42}, as the lab's API defines it, still works and asks the directory on a miss.
+
+\subsection{Assign and commit}
+An upload is two calls to the directory. Assign hands out an ID and two store names. Commit records the photo once both copies are written. Commit moves the ID from \texttt{pending\_ids} to \texttt{photos} in one transaction. An ID that was never assigned is rejected, and a second commit is rejected as a duplicate.
+
+The trade-off is that a failed upload leaves its ID in \texttt{pending\_ids} for a short time. A background job in the directory removes pending IDs older than 10 minutes, once a minute. An upload takes at most about 40 seconds (four store calls with a 10-second timeout each), so a live upload is never swept. IDs come from a sequence and are never reused, so removing a row is safe: a late commit for it is rejected as never assigned. Commit also trusts the store names it receives. The directory cannot check that the bytes arrived, because it never sees them. This is the price of keeping image data away from the directory.
+
+\subsection{Stores first, then the directory}
+Writing to the stores before recording the photo means a reader never sees a photo before both copies exist. The cost is orphaned bytes if an upload fails after a store has accepted it. The front end then sends a delete to those stores, so their copies become tombstones and compaction removes them. If that cleanup also fails, the bytes stay on that store, but they are never served, because the ID was never committed and so never appears on a page.
+
+\subsection{Two copies and failover}
+Two copies protect against losing one store. When a store fails with a connection error or a 503 response, the front end tries the other one. A store that answers 404 means the photo is missing or deleted, and the front end stops there. The cost is double the disk space for every photo.
+
+\subsection{Caches in front of the directory and the stores}
+There are two caches, and both are checked before the source they protect. The photo cache holds bytes in front of the stores. The directory cache holds lookup records in front of PostgreSQL. A cache that is down does not break reads, because the request falls back to the source.
+
+The photo cache is checked before anything else, which is fast but has a cost. A photo can still be served from the photo cache after it is deleted, until the delete evicts it. The window is short, since a delete evicts both sizes right away. A read that starts just before a delete can still put old bytes back into the cache. The cache TTL of 10 minutes limits how long that can last.
+
+Timeouts are short on purpose. The Redis calls time out after 200 milliseconds, so a dead cache adds at most that much to a read. A cache that is slow but not dead can cause some misses that the system treats as normal misses.
+
+\subsection{Deletes in three steps}
+A delete changes the directory first, then the cache, then the stores. The directory flag decides what appears on a page and what a bare URL returns; the store tombstones decide what a page URL returns. The cache entries are removed so the change is visible at once. The 5-minute directory TTL and the 10-minute photo cache TTL are the backstop if a removal fails. Compaction removes the bytes later. The trade-off is that deleted bytes use disk space until compaction runs.
+
+\subsection{Sequential IDs and no cookie}
+IDs come from a counter, so they are predictable. Anyone who knows an ID can request the photo. The paper protects against guessed URLs with a random cookie. The store's record header has a cookie field, but we write it as 0 and do not check it. This is a known weakness of our design, and we accept it because the lab's API has no access control.
+
+\subsection{Two sizes in one store}
+Thumbnails and full sizes are kept under the same photo ID, with a variant byte in the header. A thumbnail read is smaller and cheaper. The cost is that each store holds about the space of both sizes.
+
+\subsection{Restart and rebuild}
+A store keeps its index only in memory, so after a restart it rebuilds the index from the volume file before it accepts any request. Figure~\ref{fig:restart} shows the steps. The store starts at byte 0 and reads one record at a time. Each record's header gives its size, so the store always knows where the next record starts.
+
+Two kinds of damage are handled differently. A record whose header cannot be read, or that is cut off by the end of the file, is what a crash in the middle of a write leaves behind. That can only happen at the end of an append-only file, so the store truncates the file there and stops. A record whose header is fine but whose checksum does not match is damaged data, not a crash. The store leaves that record out of the index, logs it, and continues with the next record, so the good records after it are kept. The deleted flag is read from each header, so deleted photos stay deleted after a restart.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  stepbox/.style={draw, rounded corners=2pt, align=center, font=\small,
+               minimum width=5.2cm, minimum height=0.9cm},
+  side/.style={draw, rounded corners=2pt, align=center, font=\scriptsize,
+               fill=gray!20, minimum width=3.4cm, minimum height=0.9cm},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+  \node[stepbox] (a) at (0,0)    {1. Start at byte 0};
+  \node[stepbox] (b) at (0,-1.8) {2. Read the record (header and data)};
+  \node[stepbox] (c) at (0,-3.6) {3. Header readable and record complete?};
+  \node[stepbox] (d) at (0,-5.4) {4. Checksum ok?};
+  \node[stepbox] (e) at (0,-7.2) {5. Add to index with its deleted flag};
+  \node[side] (x) at (7.6,-3.6) {Torn write at the end:\\cut the file here and stop};
+  \node[side] (y) at (7.6,-5.4) {Damaged record:\\leave it out, go to the next};
+  \draw[arr] (a) -- (b);
+  \draw[arr] (b) -- (c);
+  \draw[arr] (c) -- node[lbl, midway, right] {yes} (d);
+  \draw[arr] (d) -- node[lbl, midway, right] {yes} (e);
+  \draw[arr] (c) -- node[lbl, midway, above] {no} (x);
+  \draw[arr] (d) -- node[lbl, midway, above] {no} (y);
+  \draw[arr] (e.west) -- ++(-0.6,0) |- node[lbl, pos=0.25, left] {next record} (b.west);
+\end{tikzpicture}
+\caption{Restart scan. Only a torn record at the end cuts the file. A damaged record in the middle is skipped, so the records after it are kept.}
+\label{fig:restart}
+\end{figure}
+
+\subsection{Compaction}
+Compaction copies the live records into a new file while reads and writes continue. The store takes its lock for one record at a time, so other requests run between the steps. A record is copied only if the index points at that exact record and it is not deleted; this one rule drops deleted records and old copies of the same photo. Uploads that arrive during compaction are appended to the old file and are copied too, because the copier checks the current end of the file at every step. A delete that arrives for a record that was already copied is applied to the new file as well, so the swap cannot bring it back. At the end, under the lock, the new file replaces the old one with an atomic rename, and the index is swapped with it. If anything fails before the rename, the copy is deleted and the old file is unchanged. The cost is temporary disk space for the copy.
+
+Figure~\ref{fig:compact} shows the idea. Deleted records are left behind, and the live ones are copied in order.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  rec/.style={draw, rectangle, font=\scriptsize, align=center, minimum height=0.9cm, minimum width=1.8cm},
+  dead/.style={rec, fill=gray!30},
+  arr/.style={-{Stealth[length=2mm]}, thick},
+  lbl/.style={font=\small}]
+  \node[lbl] at (-1.8,0) {old file};
+  \node[rec] (oA) at (0,0)   {A};
+  \node[dead] (oB) at (2.2,0) {B\\deleted};
+  \node[rec] (oC) at (4.4,0) {C};
+  \node[dead] (oD) at (6.6,0) {D\\deleted};
+  \node[rec] (oE) at (8.8,0) {E};
+  \node[lbl] at (-1.8,-2.4) {new file};
+  \node[rec] (nA) at (0,-2.4)   {A};
+  \node[rec] (nC) at (2.2,-2.4) {C};
+  \node[rec] (nE) at (4.4,-2.4) {E};
+  \draw[arr] (oA.south) -- (nA.north);
+  \draw[arr] (oC.south) -- (nC.north);
+  \draw[arr] (oE.south) -- (nE.north);
+\end{tikzpicture}
+\caption{Compaction. Only live records (A, C, E) are copied. B and D are dropped, so the new file is smaller.}
+\label{fig:compact}
+\end{figure}
+
+%--------------------------------------------------------------------
+\section{Answers to the Design Questions}
+
+The lab asks five design questions. The numbers below were measured on our running system on 1 December 2026, when the directory held 5{,}213 photos, 245 of them deleted.
+
+\begin{description}[style=nextline, leftmargin=0pt, labelindent=0pt, labelwidth=0pt, labelsep=0pt, itemsep=0.6em]
+  \item[How many copies of each photo exist, and on which hosts?]
+    Two durable copies, one on Store~1 and one on Store~2, each in its own container with its own volume. Each copy holds both sizes, thumbnail and full. When the directory assigns an ID it also names the two stores, and its \texttt{photos} row records both names. The front end maps each name to an address, so a store can run on another laptop by changing one setting.
+
+    An upload writes to both stores before the directory records the photo, and is refused if either store is down. Both stores therefore always hold the same photos, and either one can serve any read. The photo cache may hold a third copy of a popular photo, but it is not durable and is never the only copy.
+
+  \item[What does a store host keep in memory, and how many disk operations does a read cost?]
+    \emph{Memory.} An index with one entry per photo and size. The key is the photo ID and the variant (9 bytes, padded to 16); the value is the record's offset in the volume file, the image size, and the deleted flag (13 bytes, padded to 16). No image bytes are kept in memory. With the Go map's own overhead, we measured about 53 bytes per entry, or 105 bytes per photo, at our scale; at a million photos it rises to about 168 bytes per photo, because the map doubles in size as it grows. Our whole index is about 0.5~MB. The paper reports about 10 bytes per photo, because its index stores only what it needs to find a needle, in a compact structure.
+
+    \emph{Disk operations.} A read costs one lookup in memory and \textbf{one} read call on the volume file. Because the index already holds the size, the store reads the header and the image bytes together at the offset from the index. A missing or deleted photo is answered from the index with no disk read at all. There is no file-system metadata lookup, which was the bottleneck of Facebook's NFS design. Our counter \texttt{haystack\_store\_disk\_reads\_per\_read} shows 1.00 on both stores. This counter is incremented next to the single read call, so it confirms the design rather than measuring the disk. Most reads never reach a store: in our traffic run only 6 to 12\% of reads touched a disk (Section~\ref{sec:graphs}).
+
+  \item[What happens to your caches when a photo is deleted or replaced?]
+    A delete updates the source of truth first and then the caches. The directory marks the photo deleted in PostgreSQL and then removes its entry from the directory cache. The front end then removes both sizes of the photo from the photo cache, and each store writes a tombstone. From then on, the directory leaves the photo out of new pages and answers 404 for a bare URL, and the stores answer 404 for a URL that names them.
+
+    The TTLs are the backstop if a removal fails: 5 minutes in the directory cache and 10 minutes in the photo cache. There is one known gap: a read that starts just before a delete can put the old bytes back into the photo cache after the delete removed them, and they stay until the TTL expires.
+
+    The API has no replace operation. A replaced photo is uploaded under a new ID and the old one is deleted, so the old ID's cache entries are removed by the delete, and the new ID starts with an empty cache.
+
+  \item[How does a restarted store host rebuild its state?]
+    The volume file is the store's only state on disk, and the index is rebuilt from it. Before the store answers any request, it reads every record from the first byte to the last, verifies its checksum, and adds it to the index with its offset, size and deleted flag. If the same photo appears twice, the later record wins.
+
+    Two kinds of damage are handled differently. A record cut off at the end of the file is what a crash during a write leaves behind, so the store truncates the file there. A complete record with a bad checksum is left out of the index, and the scan continues past it. Because the deleted flag is in the file, a deleted photo stays deleted after a restart. We do not keep the paper's separate index file, so a restart reads the whole volume. For a 135~MB volume holding about 5{,}000 photos, Store~1 was answering requests 0.42~s after \texttt{docker start}, including the container's own start-up.
+
+    The directory has nothing to rebuild, since its state is in PostgreSQL. Its Redis cache, like the photo cache, starts empty and refills as photos are read.
+
+  \item[How do you reclaim space from deleted photos?]
+    Compaction. The store copies every live record into a new file and then swaps it in with an atomic rename. A record is copied only if the index points at it and it is not deleted, which drops both deleted photos and older copies of the same photo. Reads and uploads continue while it runs: the store takes its lock for one record at a time, and in our traffic run no read failed during compaction. Compaction runs when \texttt{POST /internal/compact} is called on a store; setting \texttt{COMPACT\_EVERY} also runs it on a timer.
+
+    In our test we uploaded 40 photos, deleted them, and compacted Store~2. Its volume shrank from 137{,}353{,}710 to 134{,}617{,}124 bytes, reclaiming 2{,}736{,}586 bytes (2.6~MiB), as reported by \texttt{haystack\_store\_volume\_bytes}. Until compaction runs, a deleted photo still uses its disk space.
+
+    Compaction needs free disk space for the new file, up to the size of the live data. We learned this the hard way: during one test run the laptop's disk was almost full, and the extra space for compaction filled it, which stopped Docker until we freed space.
+\end{description}
+
+%--------------------------------------------------------------------
+\section{Failure Tests}
+
+We test failures with two scripts, both written in Python with only the standard library, and both run against the full system as started by \texttt{docker compose up -d --build --wait}. The course checker, \texttt{haystack\_check.py}, checks the API and the three required failures. Our own script, \texttt{failure\_test.py}, runs the same three failures with a reader that keeps reading during each one, and checks the state of the system afterwards. A third script, \texttt{traffic.py}, produces the graphs in Section~\ref{sec:graphs}. All the results below are from runs on the same system, on 1 December 2026.
+
+\subsection{Course checker}
+We ran the checker with its fault tests enabled:
+\begin{center}
+\texttt{python3 haystack\_check.py --stores store1,store2 --cache cache1 --network haystack\_net}
+\end{center}
+Table~\ref{tab:fail} lists the results.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\begin{tabular}{p{3.0cm} p{4.2cm} p{6.8cm}}
+\toprule
+Test & What we expect & Result \\
+\midrule
+Health & \texttt{/healthz} returns 200 & PASS (0.0 s) \\
+Upload and read, both sizes & Thumbnail is smaller than full & PASS (0.1 s) \\
+Unknown ID & 404 & PASS (0.0 s) \\
+Bulk upload & 50 photos read back twice & PASS (0.4 s), 50 photos uploaded and read back twice \\
+Cache hits counted & Hits rise on repeat reads & PASS (0.0 s) \\
+200 concurrent reads & Correct bytes, p50 and p99 reported & PASS (0.1 s), p50 6 ms, p99 9 ms \\
+Delete (warm cache) & 404 for both sizes & PASS (0.0 s) \\
+Restart all stores & Every photo intact, deleted stay deleted & PASS (0.5 s) \\
+Kill one store & Reads continue from the other replica & PASS (2.4 s) \\
+Kill cache & Reads fall through to the stores & PASS (6.9 s) \\
+Partition one store & Reads continue, system recovers & PASS (2.3 s) \\
+\bottomrule
+\end{tabular}
+\caption{Results from \texttt{haystack\_check.py}: 11 passed, 0 failed.}
+\label{tab:fail}
+\end{table}
+
+\subsection{Our failure test script}
+The lab asks us to show, with a script, that the system survives three failures. \texttt{failure\_test.py} does this with one command, \texttt{python3 failure\_test.py}, and \texttt{--only} runs a single scenario. It first uploads 20 photos. For each scenario it starts a reader thread that reads those photos through NGINX without pause, and records every read in one of four phases: \emph{before} the fault, \emph{during} it, \emph{healing} (just after the fix), and \emph{after}. It injects the fault with the Docker command line:
+
+\begin{itemize}[noitemsep]
+  \item \textbf{store-kill:} \texttt{docker kill store1}, then \texttt{docker start store1}.
+  \item \textbf{cache-kill:} \texttt{docker kill cache1}, then \texttt{docker start cache1}.
+  \item \textbf{partition:} \texttt{docker network disconnect haystack\_net store1}, then \texttt{docker network connect}. This cuts Store~1 off from every container, which is stricter than cutting only its link to the front end.
+\end{itemize}
+
+After each scenario it checks that there were no read errors in any phase, and then checks the state of the system, reading a store directly from inside the Docker network where needed. Table~\ref{tab:failphases} shows the reader's results and Table~\ref{tab:failchecks} the checks. All 22 checks passed.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\begin{tabular}{l l r r r r r}
+\toprule
+Scenario & Phase & Reads & Errors & p50 (ms) & p99 (ms) & max (ms) \\
+\midrule
+store-kill & before  & 110 & 0 & 4.0   & 7.9   & 8.3   \\
+           & during  & 182 & 0 & 5.8   & 8.0   & 9.4   \\
+           & healing & 124 & 0 & 4.3   & 7.7   & 8.3   \\
+           & after   & 105 & 0 & 5.3   & 13.2  & 23.8  \\
+\midrule
+cache-kill & before  & 111 & 0 & 3.8   & 12.8  & 17.1  \\
+           & during  & 10  & 0 & 895.8 & 905.4 & 905.4 \\
+           & healing & 116 & 0 & 4.9   & 8.5   & 105.3 \\
+           & after   & 107 & 0 & 4.7   & 6.9   & 8.5   \\
+\midrule
+partition  & before  & 107 & 0 & 5.5   & 6.6   & 7.0   \\
+           & during  & 184 & 0 & 5.3   & 7.7   & 10.5  \\
+           & healing & 7   & 0 & 3.2   & 7.9   & 7.9   \\
+           & after   & 108 & 0 & 5.0   & 6.9   & 7.2   \\
+\bottomrule
+\end{tabular}
+\caption{Reads during each failure, from \texttt{failure\_test.py}. No read failed in any phase.}
+\label{tab:failphases}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\begin{tabular}{l p{10.5cm}}
+\toprule
+Scenario & Checks after the fault (all PASS) \\
+\midrule
+store-kill & No read errors in any phase; the restarted store is healthy; it rebuilt its index (all 20 photos read directly from Store~1); a photo deleted before the kill is still deleted on Store~1; an upload works after the restart. \\
+cache-kill & No read errors in any phase; reads were served while the cache was down; the cache is healthy again; cache hits rise again after the restart. \\
+partition  & No read errors in any phase; an upload during the cut returns 503, as expected; the front end reaches Store~1 again after the network heals; an upload works and the new photo is on Store~1. \\
+\bottomrule
+\end{tabular}
+\caption{State checks from \texttt{failure\_test.py}: 22 passed, 0 failed.}
+\label{tab:failchecks}
+\end{table}
+
+\subsection{How the system survives each failure}
+
+\textbf{A store is killed and restarted.} Every photo has a copy on both stores, and on a cache miss the front end tries the photo's stores in order. While Store~1 is down, the attempt on it fails at once, because nothing answers, and the front end reads Store~2's copy, so reads continue with almost no change in latency (p99 8~ms). Photos in the cache are served without any store at all. Uploads are refused with 503 while a store is down, because every photo must be written to both; this means the restarted store missed no photos, and the two copies still match. On restart, Store~1 rebuilds its index from its volume file before it reports healthy: it reads every record header from the first byte, keeps the deleted flag of each, and cuts off a record torn by the kill at the end of the file. The checks confirm that every photo is readable from Store~1 directly and that a deleted photo stayed deleted.
+
+\textbf{The cache is killed.} The cache holds only copies, so losing it loses no data. The front end treats any cache error as a miss: it reads the photo from a store, tries to save a copy in the cache, logs the failure, and returns the photo. No read failed. The cost is time: the cache client gives up after 200~ms and never retries, but reads right after the kill took about 0.9~s each. Over the full minute of the traffic run in Section~\ref{sec:graphs} the median read took 2.9~ms, so the slow reads come in the first seconds after the kill. When the cache returns it is empty, and it refills as photos are read.
+
+\textbf{The network to one store is cut.} For the front end, an unreachable store looks like a dead one: the attempt fails, either because the name no longer resolves or because the 500~ms store timeout runs out, and the front end reads the other copy. Reads continued with a p99 under 8~ms. Uploads return 503 during the cut, for the same reason as above. Store~1 itself never stopped, so its index is still in memory, and when the network heals it serves reads again at once with nothing to rebuild. The checks confirm the front end reaches Store~1 again and that a new upload lands on it.
+
+\textbf{What these have in common.} Two copies of every photo let reads survive losing a store, and a cache that never holds the only copy lets reads survive losing the cache. Short timeouts (500~ms per store, 200~ms for the cache) let the front end give up on a failed part quickly. Refusing uploads while a store is out keeps both copies identical, so nothing needs repair afterwards; the price is that uploads stop during the outage.
+
+\subsection{Graph from our metrics}
+\label{sec:graphs}
+Prometheus scrapes every service every 5 seconds, and a Grafana dashboard draws eleven panels from these metrics: four on the photo cache and read path, one on the directory cache, two on request rate and upload latency, and four on the stores.
+
+To produce the graphs we ran our script \texttt{traffic.py --faults}. It uploads 30 photos, then sends about 19 reads and one upload per second. Reads are skewed like real photo traffic: 80\% go to the 10 most popular photos, and 70\% ask for the thumbnail. The run has seven phases of one minute each, so every one-minute rate on the dashboard settles inside a phase. Table~\ref{tab:phases} lists them. All seven phases finished with no read errors.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\begin{tabular}{l l p{8.2cm}}
+\toprule
+Phase & Starts & What happened \\
+\midrule
+1. Steady           & 08:10:26 & Normal traffic \\
+2. Cache down       & 08:11:27 & \texttt{docker kill cache1} \\
+3. Cache back       & 08:12:27 & \texttt{docker start cache1}; the empty cache refills \\
+4. Store down       & 08:13:27 & \texttt{docker kill store1} \\
+5. Store back       & 08:14:27 & \texttt{docker start store1}; it rebuilds its index \\
+6. Delete + compact & 08:15:27 & 30 large photos deleted, both stores compacted \\
+7. Steady           & 08:16:51 & Normal traffic again \\
+\bottomrule
+\end{tabular}
+\caption{Phases of the traffic run. Each phase lasts one minute.}
+\label{tab:phases}
+\end{table}
+
+Figures~\ref{fig:graph}, \ref{fig:graph2} and~\ref{fig:graph3} show the dashboard during this run, from top to bottom, and Table~\ref{tab:metrics} gives the value of each panel near the end of every phase. In all three, the run lasts from 08:10 to 08:18; the drop at the right edge of the rate panels is the script stopping.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{images/image1.png}
+\caption{Read path during the traffic run. The cache hit rate falls to 0 while the cache is down (08:11 to 08:12) and climbs back as it refills. Hits and misses swap places at the same time, the read p99 jumps to about 900~ms while the p50 stays low, and disk reads per photo read rises to about 1, then settles near 0.06.}
+\label{fig:graph}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{images/image2.png}
+\caption{Directory, request rate, uploads and store reads. The directory cache hit rate peaks while the photo cache is down. The request rate stays at about 20 per second through every fault. Upload p99 has two single-upload spikes, in phase 3 and during compaction. Store reads go to Store~1 (green); Store~2 (yellow) serves reads only while Store~1 is down (08:13 to 08:14).}
+\label{fig:graph2}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{images/image3.png}
+\caption{Store panels. Disk reads per read is 1.00 for both stores; a store shows 0 until it has served its first read, which for Store~2 is the failover at 08:13. The volume size grows slowly with uploads and dips at the compaction (08:15). Each store finished one compaction.}
+\label{fig:graph3}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\begin{tabular}{l r r r r r r r}
+\toprule
+Panel & 1 & 2 & 3 & 4 & 5 & 6 & 7 \\
+      & steady & cache down & cache back & store down & store back & compact & steady \\
+\midrule
+Cache hit rate                 & 0.89 & 0.11 & 0.75 & 0.91 & 0.93 & 0.94 & 0.94 \\
+Read latency p50 (ms)          & 0.8  & 2.9  & 0.8  & 0.8  & 0.8  & 0.7  & 0.7  \\
+Read latency p99 (ms)          & 9    & 892  & 8    & 15   & 9    & 7    & 7    \\
+Cache hits per second          & 15.3 & 1.7  & 14.2 & 17.3 & 17.8 & 17.8 & 17.8 \\
+Cache misses per second        & 1.9  & 14.1 & 4.8  & 1.7  & 1.3  & 1.2  & 1.2  \\
+Disk reads per photo read      & 0.12 & 0.90 & 0.24 & 0.09 & 0.06 & 0.06 & 0.06 \\
+Directory cache hit rate       & 0.40 & 0.95 & 0.87 & 0.66 & 0.70 & 0.25 & 0.32 \\
+Store1 reads per second        & 2.0  & 14.3 & 4.6  & 0.3  & 1.1  & 1.2  & 1.2  \\
+Store2 reads per second        & 0    & 0    & 0    & 1.5  & 0.1  & 0    & 0    \\
+Upload latency p50 (ms)        & 33   & 34   & 30   & 37   & 34   & 35   & 36   \\
+\bottomrule
+\end{tabular}
+\caption{Value of each panel near the end of every phase. Rates are over the last minute.}
+\label{tab:metrics}
+\end{table}
+
+The graphs read as follows.
+\begin{itemize}
+  \item \textbf{Cache down (phase 2).} The cache hit rate falls from 0.89 to 0.11, and hits and misses swap places on the reads-per-second panel. Almost every read now reaches a store, so disk reads per photo read rises from 0.12 to 0.90, and Store~1's read rate rises from 2 to 14 per second. The p50 latency only rises to 2.9~ms, but the p99 jumps to 892~ms: some reads wait for the connection to the dead cache to time out. More reads fall through to the directory, all for the same popular photos, so the directory cache hit rate rises to 0.95. No read fails.
+  \item \textbf{Cache back (phase 3).} The cache starts empty. The hit rate climbs back to 0.75 within the minute and to 0.9 after it, and latency returns to normal at once.
+  \item \textbf{Store down (phase 4).} On a cache miss the front end tries a photo's stores in order, and Store~1 comes first, so normally Store~2 is never read. When Store~1 is killed, its line falls and Store~2's rises to 1.5 reads per second: this is the failover. Read latency barely changes (p99 15~ms), because a dead store refuses the connection at once. Uploads stop, since every photo must be written to both stores; the upload count stayed at 172 for the whole phase.
+  \item \textbf{Store back (phase 5).} Store~1 rebuilds its index from its volume file and takes the reads back. Its disk reads per read stays at 1.00 after the restart.
+  \item \textbf{Delete and compaction (phase 6).} The store volume size, which grows slowly with every upload, drops by about 1.7~MB on each store, and each store's compaction count goes from 0 to 1. One upload that waited for compaction shows as a single p99 spike of 0.74~s; the p50 stays at 35~ms. The directory cache hit rate falls to 0.25, because deletes remove entries and new uploads add first-time lookups.
+  \item \textbf{Steady state (phases 1 and 7).} About 89 to 94\% of reads are cache hits, the typical read takes under 1~ms, and only about 6 to 12\% of reads reach a disk, each with one disk read.
+\end{itemize}
+
+%--------------------------------------------------------------------
+\section{Challenges}
+
+\begin{itemize}
+  \item \textbf{Logical volumes do not fit a two-store lab.} The paper maps a
+  logical volume in each URL to many physical haystack volumes on many machines.
+  With two stores and one volume file each, that layer has nothing to map to.
+  Our page URLs name the two stores directly, in place of the paper's machine
+  and logical volume.
+  \item \textbf{The index file is not on disk.} The paper keeps an index file per
+  volume: a record is appended to it asynchronously after each write, and it is not
+  updated on deletes, so a restart must also find needles missing from it (orphans)
+  and deletes it does not show. We keep the index only in memory and rebuild it by
+  scanning the whole volume, which avoids both problems and is simpler, but restart
+  time grows with the size of the file.
+  \item \textbf{Cache rules depend on a CDN we do not have.} The paper caches a photo
+  only when the request comes directly from a user, not through a CDN, and only when
+  the photo was read from a write-enabled machine. The lab has no CDN and no
+  write-enabled or read-only roles, so these rules had no equivalent in our code and
+  we cache every miss instead.
+  \item \textbf{Read-only volumes need a failure model we did not build.} The
+  paper marks a failed machine's volumes read-only and writes new photos
+  elsewhere. Our uploads need both stores, so an outage stops uploads. This is a
+  trade-off we chose, not a copy of the paper's behavior.
+\end{itemize}
+
+%--------------------------------------------------------------------
+\section{Use of AI Tools}
+
+We used Claude (Anthropic) as an assistant for writing and reviewing code, test scripts and parts of this report. We tested the system ourselves with the course checker and our own scripts, and all measurements come from those runs.
+
+%--------------------------------------------------------------------
+\section{Conclusion}
+
+We built a Haystack-style photo store as ten containers that talk only over the network:
+\begin{itemize}
+    \item an NGINX reverse proxy in front of a Go front end
+    \item a directory backed by PostgreSQL with a Redis cache
+    \item two photo stores with their own append-only volume files and in-memory indexes
+    \item a Valkey photo cache
+    \item Prometheus and Grafana
+\end{itemize}
+
+The core idea of the paper carried over well. Because each store keeps every needle's offset and size in memory, a photo read costs one access to the volume file and no file-system metadata lookups. Because page URLs carry the photo's stores, reading a photo does not need the directory either. Our metrics confirmed one disk operation per store read, and most repeat reads never reached a store at all. The system passed all 11 checks of the course test script, including killing and restarting a store, killing the cache, and cutting a store off from the network. It served 200 concurrent reads with a median latency of about 6 ms and a p99 of about 9 ms. Compaction reclaimed the space of deleted photos while the store kept serving requests.
+
+\end{document}
