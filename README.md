@@ -243,7 +243,7 @@ More detail is in `prometheus/readme`.
 Open **http://localhost:3000** (no login), then *Dashboards → Haystack*, or go
 straight to **http://localhost:3000/d/haystack**.
 
-The dashboard has five panels:
+The dashboard has eleven panels, covering every metric the system exports:
 
 | Panel | Shows |
 |---|---|
@@ -252,9 +252,28 @@ The dashboard has five panels:
 | Reads per second (hits vs misses) | Photo-cache hits and misses per second |
 | Disk reads per photo read | Store disk reads divided by **all** frontend reads, cache hits included, so it is below 1 when the cache works |
 | Directory cache hit rate | Share of directory lookups served by Redis instead of PostgreSQL |
+| Requests per second (reads, uploads, deletes) | `haystack_requests_total`: all photo requests the frontend handles |
+| Upload latency (p50 / p99) | `haystack_write_latency_seconds`: resize, write to both stores, directory commit |
+| Store reads per second | `haystack_store_reads_total` per store: reads that reached a volume file (cache misses) |
+| Disk reads per read, per store (since start) | `haystack_store_disk_reads_per_read`: read calls on the volume file per photo read; 1.00 by design |
+| Store volume size | `haystack_store_volume_bytes` per store: grows with uploads, drops after compaction |
+| Compactions finished | `haystack_store_compactions_total` per store |
 
 Panels are empty when there is no traffic (each one is a rate over the last
-minute). Keep reads going while you look at it:
+minute). The easiest way to fill them is `traffic.py`:
+
+```bash
+python3 traffic.py            # steady reads and uploads until Ctrl+C
+python3 traffic.py --faults   # 7 one-minute phases: steady, cache down, cache back,
+                              # store down, store back, delete + compact, steady
+```
+
+It prints the clock time each phase starts, so you can find it on the graphs.
+Reads are skewed like real traffic (80% go to 10 popular photos) and there is
+about one upload per second. `--rps` sets the read rate, `--phase` the phase
+length in seconds.
+
+Or keep reads going by hand:
 
 **Bash (Git Bash, WSL, Linux, macOS):**
 
@@ -284,6 +303,9 @@ While the loop runs, try a fault in a second terminal and watch the graphs:
   the directory cache takes more lookups. `docker start cache1`: the hit rate
   recovers as the cache warms up again.
 - `docker kill store1`: reads continue from `store2`. `docker start store1`.
+- `docker exec frontend wget -qO- --post-data="" http://store1:8080/internal/compact`:
+  after deleting some photos, *Store volume size* drops for `store1` and
+  *Compactions finished* goes up.
 
 For a screenshot, note the time of each fault so you can mark it on the graph.
 
@@ -424,6 +446,7 @@ docker-compose.yml       starts the whole system on one machine
 haystack.env             PostgreSQL settings and the checker's values
 haystack_check.py        course test script
 failure_test.py          our failure tests (store kill, cache kill, partition)
+traffic.py               steady traffic plus timed faults, to watch in Grafana
 frontend/                public API: upload, read, delete, resizing, photo cache
 directory/               photo id -> store names; PostgreSQL + Redis
 store/                   needle format, volume files, in-memory index, compaction
