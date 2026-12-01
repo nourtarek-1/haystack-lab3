@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Haystack, explained</title>
+<style>
+:root{
+  --bg:#f7f6f2;--surface:#ffffff;--surface2:#f1efe9;--text:#1f1e1c;--muted:#6b6a65;--border:#e2dfd6;
+  --accent:#2f6fdb;--accent-bg:#e7effc;
+  --ok:#17784f;--ok-bg:#e2f3ea;--bad:#b83535;--bad-bg:#fbe8e8;--warn:#94600a;--warn-bg:#fbf0d9;
+  --dir:#5b43c9;--dir-bg:#eeeafd;--cdn:#8a5a00;--cdn-bg:#fbf0d9;--cache:#0d7d72;--cache-bg:#def3f0;--store:#b4501d;--store-bg:#fbece3;--web:#55534d;--web-bg:#eeece6;
+  --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#151514;--surface:#1e1e1c;--surface2:#262624;--text:#ecebe6;--muted:#a3a198;--border:#34332f;
+  --accent:#7aa7f5;--accent-bg:#1c2a44;
+  --ok:#6ad3a0;--ok-bg:#16301f;--bad:#f08a8a;--bad-bg:#3a1c1c;--warn:#f0c062;--warn-bg:#36290f;
+  --dir:#b3a3f7;--dir-bg:#2a2447;--cdn:#f0c062;--cdn-bg:#36290f;--cache:#6fd6c8;--cache-bg:#123430;--store:#f3a27a;--store-bg:#3a2216;--web:#c9c7bf;--web-bg:#2c2b28;
+}}
+:root[data-theme="dark"]{
+  --bg:#151514;--surface:#1e1e1c;--surface2:#262624;--text:#ecebe6;--muted:#a3a198;--border:#34332f;
+  --accent:#7aa7f5;--accent-bg:#1c2a44;
+  --ok:#6ad3a0;--ok-bg:#16301f;--bad:#f08a8a;--bad-bg:#3a1c1c;--warn:#f0c062;--warn-bg:#36290f;
+  --dir:#b3a3f7;--dir-bg:#2a2447;--cdn:#f0c062;--cdn-bg:#36290f;--cache:#6fd6c8;--cache-bg:#123430;--store:#f3a27a;--store-bg:#3a2216;--web:#c9c7bf;--web-bg:#2c2b28;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:980px;margin:0 auto;padding:40px 16px 80px}
+h1{font-size:34px;line-height:1.2;margin:0 0 8px;letter-spacing:-.01em}
+h2{font-size:24px;margin:56px 0 6px;letter-spacing:-.01em}
+h3{font-size:17px;margin:0 0 6px}
+p{margin:8px 0}
+.lead{color:var(--muted);font-size:18px;max-width:720px}
+.sec-num{font-size:13px;font-weight:600;color:var(--accent);text-transform:uppercase;letter-spacing:.08em;margin-top:56px}
+.sec-num+h2{margin-top:2px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px}
+.muted{color:var(--muted)}
+code,.mono{font-family:var(--mono);font-size:.88em}
+button{font:inherit;font-size:14px;padding:8px 14px;border-radius:9px;border:1px solid var(--border);background:var(--surface);color:var(--text);cursor:pointer}
+button:hover{background:var(--surface2)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:hover{filter:brightness(1.08)}
+button.danger{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 40%,var(--border))}
+button:disabled{opacity:.45;cursor:not-allowed}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.05em;padding:6px 8px;border-bottom:1px solid var(--border)}
+td{padding:6px 8px;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:13px}
+tr.sel td{background:var(--accent-bg)}
+tr.del td{color:var(--bad)}
+tr.pending td{color:var(--muted);font-style:italic}
+tr.flash td{animation:flash 1.2s ease}
+@keyframes flash{0%{background:var(--warn-bg)}100%{background:transparent}}
+.tag{display:inline-block;font-family:system-ui,sans-serif;font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;margin-left:4px}
+.tag.ok{background:var(--ok-bg);color:var(--ok)}.tag.bad{background:var(--bad-bg);color:var(--bad)}.tag.warn{background:var(--warn-bg);color:var(--warn)}.tag.acc{background:var(--accent-bg);color:var(--accent)}
+
+/* architecture */
+.arch{display:grid;gap:14px}
+.lane{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lane-label{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);width:100%}
+.node{flex:1;min-width:110px;border-radius:12px;padding:12px;border:2px solid transparent;cursor:pointer;text-align:center;transition:transform .15s,box-shadow .15s}
+.node:hover{transform:translateY(-2px)}
+.node b{display:block;font-size:15px}
+.node span{font-size:12px;opacity:.85}
+.node.on{box-shadow:0 0 0 3px var(--accent)}
+.arrow{color:var(--muted);font-size:18px}
+.n-browser,.n-web{background:var(--web-bg);color:var(--web)}
+.n-dir{background:var(--dir-bg);color:var(--dir)}
+.n-cdn{background:var(--cdn-bg);color:var(--cdn)}
+.n-cache{background:var(--cache-bg);color:var(--cache)}
+.n-store{background:var(--store-bg);color:var(--store)}
+#nodeInfo{margin-top:16px;min-height:120px}
+.info-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.info-grid h4{margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.info-grid ul{margin:0;padding-left:18px}
+
+/* url */
+.url{font-family:var(--mono);font-size:clamp(13px,2.6vw,18px);display:flex;flex-wrap:wrap;gap:2px;align-items:center;padding:16px;background:var(--surface2);border-radius:10px;word-break:break-all}
+.url .seg{padding:4px 6px;border-radius:6px;cursor:pointer}
+.url .seg:hover,.url .seg.on{outline:2px solid currentColor}
+#urlInfo{margin-top:12px;min-height:52px}
+
+/* read sim */
+.sim-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+@media (max-width:760px){.sim-grid{grid-template-columns:minmax(0,1fr)}}
+.path{display:flex;flex-direction:column;gap:6px}
+.pnode{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:10px;border:1px solid var(--border);font-size:14px;transition:all .25s}
+.pnode .dot{width:10px;height:10px;border-radius:50%;background:var(--border);flex:none}
+.pnode.active{border-color:var(--accent);background:var(--accent-bg)}
+.pnode.active .dot{background:var(--accent)}
+.pnode .contents{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--muted);text-align:right}
+.log{font-size:14px;max-height:360px;overflow:auto;display:flex;flex-direction:column;gap:6px}
+.log .entry{padding:8px 10px;border-radius:8px;background:var(--surface2);border-left:3px solid var(--border)}
+.log .entry.ok{border-left-color:var(--ok)}.log .entry.bad{border-left-color:var(--bad)}.log .entry.warn{border-left-color:var(--warn)}.log .entry.acc{border-left-color:var(--accent)}
+.log .entry b{font-weight:600}
+
+/* store lab */
+.vol{display:flex;height:74px;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:var(--surface2)}
+.vol .sb{width:44px;flex:none;display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--muted);border-right:1px solid var(--border);writing-mode:vertical-rl;transform:rotate(180deg)}
+.needle{min-width:34px;border-right:1px solid var(--surface);display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;background:var(--store-bg);color:var(--store);font-family:var(--mono);font-size:12px;transition:filter .15s;position:relative}
+.needle small{font-size:10px;opacity:.8}
+.needle:hover{filter:brightness(.95)}
+.needle.deleted{background:repeating-linear-gradient(45deg,var(--bad-bg),var(--bad-bg) 6px,var(--surface) 6px,var(--surface) 10px);color:var(--bad);text-decoration:line-through}
+.needle.sel{outline:3px solid var(--accent);outline-offset:-3px;z-index:1}
+.needle.orphan{box-shadow:inset 0 0 0 3px var(--warn)}
+.needle.reading{animation:read .9s ease}
+@keyframes read{0%,100%{filter:none}40%{filter:brightness(1.35) saturate(1.4)}}
+.vol-axis{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-family:var(--mono);margin-top:4px}
+.lab-tables{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:16px}
+@media (max-width:860px){.lab-tables{grid-template-columns:minmax(0,1fr)}}
+.panel{border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--surface)}
+.panel h3{display:flex;align-items:center;gap:6px;font-size:15px}
+.panel .sub{font-size:12px;color:var(--muted);margin:-2px 0 8px}
+.panel.down{opacity:.55}
+.status{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+.status .led{width:10px;height:10px;border-radius:50%;background:var(--ok)}
+.status.down .led{background:var(--bad)}
+.needle-detail{font-family:var(--mono);font-size:12px;display:grid;grid-template-columns:auto 1fr;gap:2px 12px}
+.needle-detail .k{color:var(--muted)}
+.hdr{background:var(--accent-bg);border-radius:8px;padding:8px 10px}
+.data{background:var(--store-bg);color:var(--store);border-radius:8px;padding:10px;text-align:center;margin:4px 0;font-family:var(--mono);font-size:12px}
+
+.cheat td:first-child{font-family:inherit;font-weight:600}
+.cheat td{font-family:inherit;font-size:14px;vertical-align:top}
+.callout{border-left:4px solid var(--accent);background:var(--accent-bg);padding:12px 16px;border-radius:0 10px 10px 0;margin:16px 0}
+.flow{font-family:var(--mono);font-size:13px;background:var(--surface2);padding:14px 16px;border-radius:10px;white-space:pre;overflow-x:auto;line-height:1.55}
+.theme-toggle{position:fixed;top:12px;right:12px;font-size:13px;padding:6px 10px}
+</style>
+</head>
+<body>
+<button class="theme-toggle" id="themeBtn" aria-label="Toggle theme">◐ Theme</button>
+<main>
+  <h1>Haystack, explained</h1>
+  <p class="lead">How Facebook stores and serves billions of photos. We follow a few photos through every part of the system, and you can click, upload, delete, crash and compact things along the way.</p>
+
+  <!-- 1 -->
+  <div class="sec-num">Part 1</div>
+  <h2>The big picture</h2>
+  <p class="muted">Two paths: the <b>top lane</b> happens while the web page is built, and the <b>bottom lane</b> is how the browser fetches the photo bytes. Click any box to see what it <b>stores</b> and what it <b>does</b>.</p>
+  <div class="card">
+    <div class="arch">
+      <div class="lane">
+        <div class="lane-label">While building the page: get the photo URL</div>
+        <div class="node n-browser" data-n="browser"><b>Browser</b><span>opens a page</span></div><span class="arrow">→</span>
+        <div class="node n-web" data-n="web"><b>Web server</b><span>renders HTML</span></div><span class="arrow">→</span>
+        <div class="node n-dir" data-n="dir"><b>Directory</b><span>DB + memcache</span></div>
+      </div>
+      <div class="lane">
+        <div class="lane-label">Fetching the photo: each layer tries, on a miss it forwards</div>
+        <div class="node n-browser" data-n="browser"><b>Browser</b><span>uses the URL</span></div><span class="arrow">→</span>
+        <div class="node n-cdn" data-n="cdn"><b>CDN</b><span>external cache</span></div><span class="arrow">→</span>
+        <div class="node n-cache" data-n="cache"><b>Cache</b><span>internal cache</span></div><span class="arrow">→</span>
+        <div class="node n-store" data-n="store"><b>Store</b><span>the real bytes</span></div>
+      </div>
+    </div>
+    <div id="nodeInfo" class="card" style="background:var(--surface2);border:none"></div>
+  </div>
+
+  <!-- 2 -->
+  <div class="sec-num">Part 2</div>
+  <h2>The photo URL tells everyone what to do</h2>
+  <p class="muted">The Directory writes the route into the URL. Each layer reads <b>its own part</b>. If it misses, it strips that part and forwards the rest. Click each segment.</p>
+  <div class="card">
+    <div class="url" id="url">
+      <span class="muted">http://</span>
+      <span class="seg n-cdn" data-u="cdn">cdn.fb.net</span><span class="muted">/</span>
+      <span class="seg n-cache" data-u="cache">cache-3</span><span class="muted">/</span>
+      <span class="seg n-store" data-u="machine">machine-A</span><span class="muted">/</span>
+      <span class="seg n-dir" data-u="lv">LV-5</span><span class="muted">,</span>
+      <span class="seg n-web" data-u="key">102</span><span class="muted">,</span>
+      <span class="seg n-web" data-u="cookie">7f3a</span>
+    </div>
+    <div id="urlInfo" class="muted">Click a part of the URL.</div>
+  </div>
+
+  <!-- 3 -->
+  <div class="sec-num">Part 3</div>
+  <h2>Directory: logical vs physical volumes</h2>
+  <p>A <b>physical volume</b> is one huge file (about 100 GB) on one Store machine, holding millions of photos. To survive machine failures, every photo is stored <b>3 times</b> on 3 machines. Those 3 identical files together form one <b>logical volume</b>.</p>
+  <div class="card">
+    <table>
+      <thead><tr><th>Logical volume</th><th>Physical copies (machine : file)</th><th>State</th></tr></thead>
+      <tbody>
+        <tr><td>LV-4</td><td>B : PV-03 · D : PV-19 · F : PV-33</td><td><span class="tag bad">read-only · full</span></td></tr>
+        <tr class="sel"><td>LV-5</td><td>A : PV-12 · C : PV-27 · E : PV-40</td><td><span class="tag ok">write-enabled</span></td></tr>
+        <tr><td>LV-6</td><td>B : PV-14 · C : PV-29 · F : PV-41</td><td><span class="tag ok">write-enabled</span></td></tr>
+      </tbody>
+    </table>
+    <div class="callout" style="margin-bottom:0">This table <b>is</b> the Directory. It lives in a replicated <b>database</b> (MySQL), with a copy in <b>memcache</b> (RAM) for speed. It holds no photo bytes. Its jobs: <b>pick a write-enabled LV</b> for uploads, <b>pick a replica</b> for reads (load balancing), choose <b>CDN or Cache</b>, and mark volumes <b>read-only</b> when they're full.</div>
+  </div>
+  <p style="margin-top:16px"><b>Upload of photo 102:</b></p>
+<div class="flow">Browser → Web server
+              │ 1. Directory: "give me a write-enabled LV"  →  LV-5 on machines A, C, E
+              │ 2. send (LV-5, key 102, alt key 1, cookie 7f3a, bytes) to A, C and E
+              ▼
+Each Store:   3. "my local file for LV-5 is PV-12" (A) / PV-27 (C) / PV-40 (E)
+              4. append the needle to the END of that file     (synchronous)
+              5. add 102 → offset, size to the RAM map
+              6. add a record to the index file                (asynchronous, later)</div>
+
+  <!-- 4 -->
+  <div class="sec-num">Part 4</div>
+  <h2>Reading a photo: CDN → Cache → Store</h2>
+  <p class="muted">Request photos and watch which layer answers. The contents of each cache update as you go. Try requesting 102 twice, and 103 twice.</p>
+  <div class="card">
+    <div class="btns">
+      <button data-read="101">Request 101 <span class="tag warn">popular</span></button>
+      <button data-read="102">Request 102 <span class="tag ok">just uploaded</span></button>
+      <button data-read="103">Request 103 <span class="tag bad">old</span></button>
+      <button id="readReset">Reset caches</button>
+    </div>
+    <div class="sim-grid">
+      <div class="path" id="readPath"></div>
+      <div class="log" id="readLog"><div class="entry muted">Pick a photo to request.</div></div>
+    </div>
+    <div class="callout" style="margin-bottom:0"><b>The Cache keeps a photo only if both are true:</b> (1) the request came <b>directly from the browser</b>, not from a CDN miss (if the CDN missed it, it's unlikely to be popular), and (2) the photo came from a <b>write-enabled</b> Store. New photos get read a lot right away, and those machines are already busy with writes, so the Cache protects them.</div>
+  </div>
+
+  <!-- 5 -->
+  <div class="sec-num">Part 5</div>
+  <h2>Inside a Store machine: the lab</h2>
+  <p>This is <b>machine A, physical volume PV-12</b>. It has three parts:</p>
+  <ul>
+    <li><b>Volume file</b> on disk: needles appended one after another. <b>The truth.</b></li>
+    <li><b>RAM map</b>: photo id → offset and size. Makes every read <b>one disk seek</b>. Lost on a crash.</li>
+    <li><b>Index file</b> on disk: a saved copy of the RAM map for <b>fast restart</b>. Written <b>asynchronously</b> and <b>not updated on delete</b>.</li>
+  </ul>
+  <p class="muted">Click a needle (or a table row) to select it. Then try: <b>upload</b> and <b>crash</b> before the index catches up (orphan), <b>delete</b> then <b>crash</b> then <b>read</b> it (stale delete), and <b>compact</b>.</p>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <div class="status" id="status"><span class="led"></span><span id="statusText">Machine A: running</span></div>
+      <span class="muted" style="font-size:13px">Index writer delay: <b>4 s</b> (so you have time to crash it)</span>
+    </div>
+    <div class="btns">
+      <button class="primary" id="bUpload">⬆ Upload photo</button>
+      <button id="bRead">Read selected</button>
+      <button class="danger" id="bDelete">Delete selected</button>
+      <button class="danger" id="bCrash">⚡ Crash</button>
+      <button id="bRestart">↻ Restart</button>
+      <button id="bCompact">🧹 Compact</button>
+      <button id="bReset">Reset lab</button>
+    </div>
+
+    <h3 style="margin-top:8px">Volume file PV-12 <span class="muted" style="font-weight:400;font-size:13px">(on disk, append-only)</span></h3>
+    <div class="vol" id="vol"></div>
+    <div class="vol-axis"><span>offset 0</span><span id="volEnd"></span></div>
+
+    <div class="lab-tables">
+      <div class="panel" id="ramPanel">
+        <h3>🧠 RAM map</h3>
+        <div class="sub">volatile · used on every read</div>
+        <table><thead><tr><th>Key</th><th>Offset</th><th>Size</th><th>Flags</th></tr></thead><tbody id="ramBody"></tbody></table>
+      </div>
+      <div class="panel">
+        <h3>💾 Index file</h3>
+        <div class="sub">on disk · used only at restart</div>
+        <table><thead><tr><th>Key</th><th>Offset</th><th>Size</th><th></th></tr></thead><tbody id="idxBody"></tbody></table>
+      </div>
+      <div class="panel">
+        <h3>🔍 Selected needle</h3>
+        <div class="sub">what is physically in the volume file</div>
+        <div id="needleDetail" class="muted" style="font-size:13px">Click a needle.</div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:18px">What just happened</h3>
+    <div class="log" id="labLog"></div>
+  </div>
+
+  <!-- 6 -->
+  <div class="sec-num">Part 6</div>
+  <h2>The tricky cases, in words</h2>
+  <div class="info-grid">
+    <div class="card">
+      <h3>Orphan needles</h3>
+      <p>The needle is written to the volume, but the machine crashes before its index record is written. After restart the index doesn't know about it.</p>
+      <p><b>Fix (at restart):</b> load the index, then read the volume <b>only after the last indexed needle</b>. Anything found there is an orphan, so add it to RAM and the index.</p>
+    </div>
+    <div class="card">
+      <h3>Stale deletes</h3>
+      <p>A delete sets the flag in RAM and in the needle on disk, but <b>not</b> in the index. After a crash, the RAM map is rebuilt from the index, so it thinks the photo is alive.</p>
+      <p><b>Fix (lazily, on read):</b> every read already loads the needle from disk, and the flag is in its header. On seeing DELETED, the Store fixes RAM and returns "not found". This costs no extra disk read.</p>
+    </div>
+    <div class="card">
+      <h3>Compaction</h3>
+      <p>Deleted and overwritten needles waste space, because the file is append-only. Compaction copies only the live needles into a <b>new file</b>, applies any deletes that arrive meanwhile to both files, then <b>atomically swaps</b> the file and the RAM map.</p>
+    </div>
+  </div>
+
+  <!-- 7 -->
+  <div class="sec-num">Part 7</div>
+  <h2>Cheat sheet</h2>
+  <div class="card" style="overflow-x:auto">
+    <table class="cheat">
+      <thead><tr><th>Component</th><th>Stores</th><th>Photo bytes?</th><th>Answers the question</th></tr></thead>
+      <tbody>
+        <tr><td style="color:var(--dir)">Directory</td><td>logical volume → physical copies (machines), read-only/write-enabled</td><td>No</td><td>Which machine has it?</td></tr>
+        <tr><td style="color:var(--cdn)">CDN</td><td>popular photos, keyed by URL</td><td>Copies</td><td>Do I have a nearby copy?</td></tr>
+        <tr><td style="color:var(--cache)">Cache</td><td>new or hot photos, keyed by photo id</td><td>Copies</td><td>Can I spare the Store?</td></tr>
+        <tr><td style="color:var(--store)">Store RAM map</td><td>(key, alt key) → flags, offset, size</td><td>No</td><td>Where in the file?</td></tr>
+        <tr><td style="color:var(--store)">Volume file</td><td>superblock + needles</td><td><b>Yes, the real ones</b></td><td>What are the bytes?</td></tr>
+        <tr><td style="color:var(--store)">Index file</td><td>saved copy of the RAM map</td><td>No</td><td>How do I restart fast?</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="callout"><b>One sentence:</b> the Directory says <i>which machine</i>, the CDN and Cache skip the trip when they can, the RAM map says <i>where in the file</i>, the volume file holds <i>the photo</i>, the index file brings the RAM map back after a crash, and compaction cleans up deleted photos.</div>
+</main>
+
+<script>
+/* theme */
+(function(){
+  const root=document.documentElement;
+  try{const t=localStorage.getItem('hs-theme');if(t)root.dataset.theme=t;}catch(e){}
+  document.getElementById('themeBtn').onclick=()=>{
+    const dark=root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches;
+    root.dataset.theme=dark?'light':'dark';
+    try{localStorage.setItem('hs-theme',root.dataset.theme);}catch(e){}
+  };
+})();
+
+/* ---------- Part 1: nodes ---------- */
+const NODES={
+  browser:{t:'Browser',holds:['Nothing about storage','Just gets HTML with photo URLs'],does:['Loads the page from the web server','Requests each photo URL (goes to the CDN or Cache)']},
+  web:{t:'Web server',holds:['Nothing permanent'],does:['On upload: asks the Directory for a write-enabled logical volume, then sends the photo to every Store machine in it','On page render: asks the Directory to build each photo URL','Assigns the photo key and a random cookie']},
+  dir:{t:'Directory',holds:['Logical volume → physical copies (which machines)','Which volumes are read-only (full) or write-enabled','Kept in a replicated DB (MySQL) plus memcache for speed','No photo bytes'],does:['Picks a write-enabled LV for each upload (spreads writes)','Picks which replica to read from (spreads reads)','Decides CDN or Cache for each photo','Marks a volume read-only when it\'s full']},
+  cdn:{t:'CDN',holds:['Copies of popular photos','Keyed by the full URL','Run by an outside company (e.g. Akamai)'],does:['Serves popular photos close to the user','On a miss: strips its part of the URL and forwards to the Cache','Bad at the long tail (old, rarely viewed photos)']},
+  cache:{t:'Haystack Cache',holds:['Copies of recent or hot photos','A distributed hash table keyed by photo id'],does:['Catches CDN misses and direct browser requests','On a miss: asks the Store machine named in the URL','Keeps a photo only if the request came directly from a browser AND the Store is write-enabled']},
+  store:{t:'Store',holds:['Physical volumes: huge files of needles (the real photo bytes)','RAM map per volume: key → flags, offset, size','Index file per volume: a saved copy of the RAM map'],does:['Read: RAM lookup, ONE disk read, check cookie, flag and checksum','Write: append the needle, update RAM, update the index later','Delete: set the flag in RAM and in the needle','Compaction: rewrite the volume without dead needles']}
+};
+function showNode(n){
+  document.querySelectorAll('.node').forEach(e=>e.classList.toggle('on',e.dataset.n===n));
+  const d=NODES[n];
+  document.getElementById('nodeInfo').innerHTML=`<h3>${d.t}</h3><div class="info-grid"><div><h4>Stores</h4><ul>${d.holds.map(x=>`<li>${x}</li>`).join('')}</ul></div><div><h4>Does</h4><ul>${d.does.map(x=>`<li>${x}</li>`).join('')}</ul></div></div>`;
+}
+document.querySelectorAll('.node').forEach(e=>e.onclick=()=>showNode(e.dataset.n));
+showNode('dir');
+
+/* ---------- Part 2: URL ---------- */
+const URLI={
+  cdn:'<b>CDN part.</b> The CDN checks its cache using the whole URL. On a miss, it removes "cdn.fb.net/" and forwards the rest to the Cache. If the Directory decides to skip the CDN, this part simply isn\'t in the URL.',
+  cache:'<b>Cache part.</b> Says which Cache server to ask. The Cache looks up photo id 102. On a miss, it removes this part and asks the machine named next.',
+  machine:'<b>Machine id.</b> Which Store machine to read from. The Directory picked this replica (A) out of the 3 copies to spread the load. This is where the "physical" part comes in.',
+  lv:'<b>Logical volume id.</b> Machine A knows locally that its file for LV-5 is PV-12, and opens that RAM map.',
+  key:'<b>Photo key.</b> Looked up in the RAM map of PV-12 → offset and size → one disk read.',
+  cookie:'<b>Cookie.</b> A random value stored inside the needle. The Store checks it matches, so nobody can fetch photos by guessing ids.'
+};
+document.querySelectorAll('.url .seg').forEach(s=>s.onclick=()=>{
+  document.querySelectorAll('.url .seg').forEach(x=>x.classList.toggle('on',x===s));
+  document.getElementById('urlInfo').innerHTML=URLI[s.dataset.u];
+});
+
+/* ---------- Part 4: read sim ---------- */
+const PHOTOS={
+  '101':{via:'cdn',lv:'LV-4',m:'B',writable:false,desc:'popular'},
+  '102':{via:'cache',lv:'LV-5',m:'A',writable:true,desc:'just uploaded'},
+  '103':{via:'cdn',lv:'LV-4',m:'D',writable:false,desc:'old'}
+};
+let cdnSet,cacheSet,busy=false;
+function resetRead(){cdnSet=new Set(['101']);cacheSet=new Set();renderPath();document.getElementById('readLog').innerHTML='<div class="entry muted">Caches reset. The CDN starts out holding 101 only.</div>';}
+function renderPath(active){
+  const rows=[['web','Web server'],['dir','Directory'],['browser','Browser'],['cdn','CDN'],['cache','Cache'],['store','Store']];
+  const cont={cdn:[...cdnSet].join(', ')||'empty',cache:[...cacheSet].join(', ')||'empty',store:'101, 102, 103 (all)'};
+  document.getElementById('readPath').innerHTML=rows.map(([k,l])=>`<div class="pnode ${active===k?'active':''}"><span class="dot"></span><span>${l}</span><span class="contents">${cont[k]?'holds: '+cont[k]:''}</span></div>`).join('');
+}
+function logR(html,cls){const l=document.getElementById('readLog');l.insertAdjacentHTML('beforeend',`<div class="entry ${cls||''}">${html}</div>`);l.scrollTop=l.scrollHeight;}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function readPhoto(id){
+  if(busy)return;busy=true;document.querySelectorAll('[data-read]').forEach(b=>b.disabled=true);
+  const p=PHOTOS[id];document.getElementById('readLog').innerHTML='';
+  const step=async(n,html,cls)=>{renderPath(n);logR(html,cls);await wait(850);};
+  await step('web',`<b>Web server</b> renders the page and needs a URL for photo ${id}.`);
+  const url=(p.via==='cdn'?'cdn.fb.net/':'')+`cache-3/machine-${p.m}/${p.lv},${id}`;
+  await step('dir',`<b>Directory</b>: ${id} is in ${p.lv}, picks replica on machine ${p.m}. ${p.via==='cdn'?'Routes it <b>through the CDN</b>.':'<b>Skips the CDN</b>, goes straight to the Cache.'}<br><code>${url}</code>`,'acc');
+  await step('browser',`<b>Browser</b> requests that URL.`);
+  let fromCDN=false;
+  if(p.via==='cdn'){
+    if(cdnSet.has(id)){await step('cdn',`<b>CDN hit.</b> Photo ${id} is returned. The Haystack Cache and Store never see this request.`,'ok');finishRead();return;}
+    await step('cdn',`<b>CDN miss.</b> It strips its part of the URL and forwards to the Cache.`,'bad');fromCDN=true;
+  }
+  if(cacheSet.has(id)){await step('cache',`<b>Cache hit.</b> Photo ${id} is returned. The Store isn't touched.`,'ok');if(fromCDN){cdnSet.add(id);logR(`The CDN keeps a copy for next time.`,'acc');renderPath();}finishRead();return;}
+  await step('cache',`<b>Cache miss.</b> It asks Store machine ${p.m}.`,'bad');
+  await step('store',`<b>Store ${p.m}</b>: RAM map → offset and size → <b>one disk read</b> → checks the cookie, deleted flag and checksum → returns the photo.`,'ok');
+  const keep=!fromCDN&&p.writable;
+  renderPath('cache');
+  logR(`<b>Cache keeps it?</b> direct from browser: ${!fromCDN?'✓':'✗'} · write-enabled Store: ${p.writable?'✓':'✗'} → <b>${keep?'yes, cached':'no, not cached'}</b>`,keep?'ok':'warn');
+  if(keep)cacheSet.add(id);
+  if(fromCDN){cdnSet.add(id);logR(`The CDN keeps a copy, so the next request for ${id} is a CDN hit.`,'acc');}
+  await wait(400);finishRead();
+}
+function finishRead(){renderPath();busy=false;document.querySelectorAll('[data-read]').forEach(b=>b.disabled=false);}
+document.querySelectorAll('[data-read]').forEach(b=>b.onclick=()=>readPhoto(b.dataset.read));
+document.getElementById('readReset').onclick=()=>{if(!busy)resetRead();};
+resetRead();
+
+/* ---------- Part 5: store lab ---------- */
+const INDEX_DELAY=4000;
+let needles,ram,index,pending,crashed,nextKey,sel,orphans,timers;
+const hex=()=>Math.floor(Math.random()*65536).toString(16).padStart(4,'0');
+const kb=n=>n+' KB';
+function endOffset(){return needles.reduce((s,n)=>Math.max(s,n.offset+n.size),0);}
+function resetLab(){
+  (timers||[]).forEach(clearTimeout);timers=[];
+  needles=[];ram=new Map();index=[];pending=new Set();crashed=false;nextKey=101;sel=null;orphans=new Set();
+  [500,300,700].forEach(sz=>{const k=nextKey++;const o=endOffset();needles.push({key:k,size:sz,offset:o,deleted:false,cookie:hex()});ram.set(k,{offset:o,size:sz,deleted:false});index.push({key:k,offset:o,size:sz});});
+  document.getElementById('labLog').innerHTML='';
+  logL('Lab reset. PV-12 holds photos 101, 102 and 103. The RAM map and index file agree.','acc');
+  renderLab();
+}
+function logL(html,cls){const l=document.getElementById('labLog');l.insertAdjacentHTML('afterbegin',`<div class="entry ${cls||''}">${html}</div>`);}
+function renderLab(flash){
+  const total=Math.max(endOffset(),1);
+  document.getElementById('vol').innerHTML='<div class="sb">superblock</div>'+needles.map(n=>`<div class="needle ${n.deleted?'deleted':''} ${sel===n.key?'sel':''} ${orphans.has(n.key)?'orphan':''}" style="flex:${n.size} 1 0" data-k="${n.key}" title="needle ${n.key}: offset ${n.offset} KB, size ${n.size} KB${n.deleted?' (DELETED)':''}">${n.key}<small>${n.size}K</small></div>`).join('');
+  document.getElementById('volEnd').textContent='end = '+total+' KB';
+  document.querySelectorAll('#vol .needle').forEach(e=>e.onclick=()=>{sel=+e.dataset.k;renderLab();});
+  const rb=document.getElementById('ramBody');
+  if(crashed){rb.innerHTML='<tr><td colspan="4" style="color:var(--bad);font-family:inherit">Empty: RAM was wiped by the crash</td></tr>';}
+  else if(!ram.size){rb.innerHTML='<tr><td colspan="4" class="muted">empty</td></tr>';}
+  else rb.innerHTML=[...ram.entries()].sort((a,b)=>a[1].offset-b[1].offset).map(([k,v])=>{
+    const disk=needles.find(n=>n.key===k);const stale=!v.deleted&&disk&&disk.deleted;
+    return `<tr data-k="${k}" class="${sel===k?'sel':''} ${v.deleted?'del':''} ${flash===k?'flash':''}"><td>${k}</td><td>${kb(v.offset)}</td><td>${kb(v.size)}</td><td>${v.deleted?'<span class="tag bad">DELETED</span>':'0'}${stale?'<span class="tag warn" title="RAM thinks it is alive, but the needle on disk says deleted">stale!</span>':''}</td></tr>`;}).join('');
+  document.getElementById('ramPanel').classList.toggle('down',crashed);
+  const ib=document.getElementById('idxBody');
+  ib.innerHTML=index.map(r=>`<tr data-k="${r.key}" class="${sel===r.key?'sel':''} ${flash===r.key?'flash':''}"><td>${r.key}</td><td>${kb(r.offset)}</td><td>${kb(r.size)}</td><td>${orphans.has(r.key)?'<span class="tag warn">recovered</span>':''}</td></tr>`).join('')+
+    [...pending].map(k=>{const n=needles.find(x=>x.key===k);return `<tr class="pending"><td>${k}</td><td>${kb(n.offset)}</td><td>${kb(n.size)}</td><td><span class="tag acc">writing…</span></td></tr>`;}).join('');
+  document.querySelectorAll('#ramBody tr[data-k], #idxBody tr[data-k]').forEach(e=>e.onclick=()=>{sel=+e.dataset.k;renderLab();});
+  const n=needles.find(x=>x.key===sel);
+  document.getElementById('needleDetail').innerHTML=n?`
+    <div class="hdr needle-detail"><span class="k">header magic</span><span>0xFACE</span><span class="k">cookie</span><span>${n.cookie}</span><span class="k">key</span><span>${n.key}</span><span class="k">alt key</span><span>1</span><span class="k">flags</span><span>${n.deleted?'<b style="color:var(--bad)">DELETED</b>':'0'}</span><span class="k">size</span><span>${n.size} KB</span></div>
+    <div class="data">[ ${n.size} KB of photo${n.key}.jpg bytes ]</div>
+    <div class="hdr needle-detail"><span class="k">footer magic</span><span>0xBEEF</span><span class="k">checksum</span><span>ok</span><span class="k">padding</span><span>→ 8-byte align</span></div>
+    <p class="muted" style="font-size:12px;margin-top:8px">Starts at offset <b>${n.offset} KB</b> in PV-12.</p>`:'<span class="muted">Click a needle.</span>';
+  const st=document.getElementById('status');st.classList.toggle('down',crashed);
+  document.getElementById('statusText').textContent=crashed?'Machine A: DOWN (crashed)':'Machine A: running';
+  ['bUpload','bRead','bDelete','bCrash','bCompact'].forEach(id=>document.getElementById(id).disabled=crashed);
+  document.getElementById('bRestart').disabled=!crashed;
+  document.getElementById('bRead').disabled=crashed||sel==null;
+  document.getElementById('bDelete').disabled=crashed||sel==null;
+}
+function upload(){
+  const k=nextKey++,sz=(4+Math.floor(Math.random()*11))*50,o=endOffset();
+  needles.push({key:k,size:sz,offset:o,deleted:false,cookie:hex()});
+  ram.set(k,{offset:o,size:sz,deleted:false});pending.add(k);sel=k;
+  logL(`<b>Upload ${k}</b> (${sz} KB): needle <b>appended at offset ${o} KB</b> (synchronous, safe on disk). RAM map updated. Index record queued and will be written in ${INDEX_DELAY/1000}s. <i>Crash now to create an orphan.</i>`,'ok');
+  timers.push(setTimeout(()=>{if(pending.has(k)&&!crashed){pending.delete(k);index.push({key:k,offset:o,size:sz});logL(`Index writer caught up: record for <b>${k}</b> appended to the index file.`,'acc');renderLab(k);}},INDEX_DELAY));
+  renderLab(k);
+}
+function del(){
+  const n=needles.find(x=>x.key===sel);if(!n)return;
+  if(n.deleted){logL(`${n.key} is already deleted.`,'warn');return;}
+  n.deleted=true;const r=ram.get(n.key);if(r)r.deleted=true;
+  logL(`<b>Delete ${n.key}</b>: flag set in the <b>RAM map</b> and in the <b>needle on disk</b> (synchronous). The <b>index file is NOT updated</b>. The ${n.size} KB of bytes are still on disk: wasted until compaction.`,'bad');
+  renderLab(n.key);
+}
+function read(){
+  const k=sel;const r=ram.get(k);
+  const el=document.querySelector(`#vol .needle[data-k="${k}"]`);
+  if(!r){logL(`<b>Read ${k}</b>: not in the RAM map → "not found".`,'bad');return;}
+  if(r.deleted){logL(`<b>Read ${k}</b>: the RAM map says DELETED → "not found" straight away, <b>no disk read</b>.`,'bad');renderLab(k);return;}
+  const n=needles.find(x=>x.key===k);
+  if(el){el.classList.remove('reading');void el.offsetWidth;el.classList.add('reading');}
+  if(n.deleted){
+    r.deleted=true;
+    logL(`<b>Read ${k}</b>: RAM map → offset ${r.offset} KB → <b>one disk read</b> → the needle header says <b>DELETED</b>. This was a stale entry from the index. The Store <b>fixes the RAM map</b> and tells the Cache "not found". Next time, no disk read.`,'warn');
+    setTimeout(()=>renderLab(k),300);return;
+  }
+  logL(`<b>Read ${k}</b>: RAM map → offset ${r.offset} KB, size ${r.size} KB → <b>one disk read</b> → cookie ✓, flag ✓, checksum ✓ → photo returned.`,'ok');
+}
+function crash(){
+  crashed=true;const lost=[...pending];pending.clear();ram=new Map();orphans.clear();
+  logL(`<b>⚡ Crash!</b> The RAM map is gone (RAM is volatile). ${lost.length?`Index records not yet written for <b>${lost.join(', ')}</b> are lost, but their needles are safely on disk. They're now <b>orphans</b>.`:'The index file was up to date.'} Click Restart.`,'bad');
+  renderLab();
+}
+function restart(){
+  crashed=false;ram=new Map();
+  index.forEach(r=>ram.set(r.key,{offset:r.offset,size:r.size,deleted:false}));
+  logL(`<b>Restart, step 1:</b> loaded ${index.length} records from the index file → RAM map rebuilt. (The index never saw deletes, so every entry starts out as "alive".)`,'acc');
+  const last=index.reduce((m,r)=>Math.max(m,r.offset+r.size),0);
+  const found=needles.filter(n=>n.offset>=last);
+  orphans=new Set(found.map(n=>n.key));
+  found.forEach(n=>{ram.set(n.key,{offset:n.offset,size:n.size,deleted:n.deleted});index.push({key:n.key,offset:n.offset,size:n.size});});
+  logL(`<b>Restart, step 2:</b> scanned the volume <b>only after offset ${last} KB</b> (the end of the last indexed needle). ${found.length?`Found orphans <b>${found.map(n=>n.key).join(', ')}</b>, added them to RAM and the index.`:'No orphans found.'}`,found.length?'warn':'ok');
+  const stale=needles.filter(n=>n.deleted&&ram.get(n.key)&&!ram.get(n.key).deleted);
+  if(stale.length)logL(`Note: <b>${stale.map(n=>n.key).join(', ')}</b> ${stale.length>1?'are':'is'} deleted on disk, but the RAM map thinks ${stale.length>1?'they are':'it is'} alive (<span class="tag warn">stale!</span>). Select ${stale.length>1?'one':'it'} and click <b>Read</b> to see the lazy fix.`,'warn');
+  renderLab();
+}
+function compact(){
+  pending.clear();
+  const dead=needles.filter(n=>n.deleted);
+  if(!dead.length){logL('<b>Compact:</b> nothing to reclaim, there are no deleted needles.','acc');return;}
+  const before=endOffset();let o=0;
+  const live=needles.filter(n=>!n.deleted).map(n=>{const m={...n,offset:o};o+=n.size;return m;});
+  needles=live;ram=new Map();index=[];orphans.clear();
+  live.forEach(n=>{ram.set(n.key,{offset:n.offset,size:n.size,deleted:false});index.push({key:n.key,offset:n.offset,size:n.size});});
+  if(!needles.find(n=>n.key===sel))sel=null;
+  logL(`<b>🧹 Compaction:</b> copied only the live needles into a new file, skipping <b>${dead.map(n=>n.key).join(', ')}</b>. Atomically swapped in the new file and a new RAM map (offsets changed). Index rewritten. Reclaimed <b>${before-endOffset()} KB</b> (${before} → ${endOffset()} KB).`,'ok');
+  renderLab();
+}
+document.getElementById('bUpload').onclick=upload;
+document.getElementById('bRead').onclick=read;
+document.getElementById('bDelete').onclick=del;
+document.getElementById('bCrash').onclick=crash;
+document.getElementById('bRestart').onclick=restart;
+document.getElementById('bCompact').onclick=compact;
+document.getElementById('bReset').onclick=resetLab;
+resetLab();
+</script>
+</body>
+</html>

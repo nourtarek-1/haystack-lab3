@@ -363,6 +363,8 @@
           <div><span>Cache hits</span><b id="hits">–</b></div>
           <div><span>Cache misses</span><b id="misses">–</b></div>
           <div><span>Total reads</span><b id="reads">–</b></div>
+          <div><span>Disk reads per read</span><b id="diskPerRead">–</b></div>
+          <div><span>Bloom: not-stored answers</span><b id="bloomNeg">–</b></div>
           <div><span>Last updated</span><b id="updated">–</b></div>
         </div>
       </div>
@@ -724,9 +726,24 @@
   }
 
   // ---------- metrics ----------
+  // Adds up one counter across all of its label sets (for example one line per store).
   function readCounter(text, name) {
-    const line = text.split("\n").find((l) => l.startsWith(name + " "));
-    return line ? Number(line.split(" ")[1]) : null;
+    let sum = null;
+    for (const line of text.split("\n")) {
+      if (!(line.startsWith(name + " ") || line.startsWith(name + "{"))) continue;
+      const v = Number(line.trim().split(/\s+/).pop());
+      if (!Number.isNaN(v)) sum = (sum || 0) + v;
+    }
+    return sum;
+  }
+  // Reads one value per store, for example haystack_store_disk_reads_per_read.
+  function readByStore(text, name) {
+    const parts = [];
+    for (const line of text.split("\n")) {
+      const m = line.match(new RegExp("^" + name + '\\{store="([^"]+)"\\} (\\S+)'));
+      if (m) parts.push(m[1] + " " + Number(m[2]).toFixed(2));
+    }
+    return parts.length ? parts.join(" · ") : null;
   }
   function setRing(ratio) {
     $("bar").style.strokeDashoffset = String(CIRC * (1 - ratio));
@@ -744,6 +761,8 @@
       $("misses").textContent = misses ?? "–";
       $("reads").textContent = total || "–";
       $("ratio").textContent = total ? Math.round(ratio * 100) + "%" : "–";
+      $("diskPerRead").textContent = readByStore(text, "haystack_store_disk_reads_per_read") ?? "–";
+      $("bloomNeg").textContent = readCounter(text, "haystack_store_bloom_negatives_total") ?? "–";
       $("updated").textContent = stamp();
       setRing(ratio);
       note($("metricsNote"), "", "");
