@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"haystack/store/internal/index"
+	"haystack/store/internal/needlemap"
 	"haystack/store/internal/volume"
 )
 
@@ -30,11 +30,11 @@ func TestSaveRecordsLocation(t *testing.T) {
 	}
 
 	// Each photo should be in the index with the right size.
-	locThumb, ok := s.idx.Get(index.Key{ID: 5001, Variant: 0})
+	locThumb, ok := s.idx.Get(needlemap.Key{ID: 5001, Variant: 0})
 	if !ok || locThumb.Size != uint32(len(thumb)) {
 		t.Fatalf("thumb not indexed correctly: %+v, ok=%v", locThumb, ok)
 	}
-	locFull, ok := s.idx.Get(index.Key{ID: 5001, Variant: 1})
+	locFull, ok := s.idx.Get(needlemap.Key{ID: 5001, Variant: 1})
 	if !ok || locFull.Size != uint32(len(full)) {
 		t.Fatalf("full not indexed correctly: %+v, ok=%v", locFull, ok)
 	}

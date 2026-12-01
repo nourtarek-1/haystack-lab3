@@ -2,6 +2,9 @@
 package volume
 
 import (
+	"errors"
+	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 )
@@ -36,4 +39,26 @@ func (r *Reader) ReadAt(offset int64) (Header, []byte, error) {
 // Close closes the volume file. Call it when the store shuts down.
 func (r *Reader) Close() error {
 	return r.f.Close()
+}
+
+// ReadAtSize reads the needle at offset with ONE read call: the 32-byte header
+// and the data together. size is the data size, taken from the RAM map, so we
+// know how much to read up front. This makes a photo read exactly one disk read.
+func (r *Reader) ReadAtSize(offset int64, size uint32) (Header, []byte, error) {
+	buf := make([]byte, HeaderSize+int(size))
+	if _, err := r.f.ReadAt(buf, offset); err != nil {
+		return Header{}, nil, fmt.Errorf("%w: %v", ErrShortRead, err)
+	}
+	h, err := DecodeHeader(buf[:HeaderSize]) // checks the magic
+	if err != nil {
+		return Header{}, nil, err
+	}
+	if h.Size != size {
+		return h, nil, errors.New("volume: size in header doesn't match the index")
+	}
+	data := buf[HeaderSize:]
+	if crc32.ChecksumIEEE(data) != h.Sum {
+		return h, nil, ErrBadChecksum
+	}
+	return h, data, nil
 }

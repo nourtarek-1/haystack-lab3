@@ -1,5 +1,5 @@
 // index_test.go
-package index
+package needlemap
 
 import "testing"
 

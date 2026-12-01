@@ -4,11 +4,14 @@
 package store
 
 import (
+	"errors"
+	"fmt"
+	"log"
 	"os"
 	"sync"        // provides the read/write lock
 	"sync/atomic" // counters for /metrics, safe to read without the lock
 
-	"haystack/store/internal/index"
+	"haystack/store/internal/needlemap"
 	"haystack/store/internal/volume"
 )
 
@@ -18,7 +21,7 @@ type Store struct {
 	mu  sync.RWMutex // many readers at once, or one writer alone
 	w   *volume.Writer
 	r   *volume.Reader
-	idx *index.Index
+	idx *needlemap.Map // the RAM map of where each photo is in the file // the RAM map of where each photo is in the file
 
 	path string // the volume file's path, needed for the swap during compaction
 
@@ -32,7 +35,7 @@ type Store struct {
 	compactPath string         // where the copy is being written
 	compactOff  int64          // how far the copier has read through the old file
 	newW        *volume.Writer // writes the copy
-	newIdx      *index.Index   // the index for the copy, with its new offsets
+	newIdx      *needlemap.Map // the index for the copy, with its new offsets
 }
 
 // New opens the volume file at path, then rebuilds the index from what is already on disk.
@@ -52,7 +55,7 @@ func New(path string) (*Store, error) {
 	}
 
 	// Build the store with an empty index, and remember the file's path.
-	s := &Store{w: w, r: r, idx: index.New(), path: path}
+	s := &Store{w: w, r: r, idx: needlemap.New(), path: path}
 
 	// Fill the index by reading the file from the start.
 	if err := s.rebuild(path); err != nil {
@@ -79,18 +82,26 @@ func (s *Store) rebuild(path string) error {
 		// Read the record at off. h is its header. The data is ignored,
 		// because restart only needs the header.
 		h, _, err := s.r.ReadAt(off)
+		if errors.Is(err, volume.ErrBadChecksum) {
+			// The header is fine but the photo bytes are damaged. This is not a
+			// crash at the end, so don't cut the file: leave this needle out of
+			// the map (it can't be served) and keep scanning the needles after it.
+			log.Printf("rebuild: needle at offset %d is damaged, skipping it", off)
+			off += int64(volume.HeaderSize) + int64(h.Size)
+			continue
+		}
 		if err != nil {
-			// The record is damaged, usually from a crash mid-write.
-			// Cut the file back to off, so the broken bytes are removed and
-			// new photos are written right after the last good record.
+			// The file ends in the middle of a needle (or its header is unreadable):
+			// a crash mid-write. Cut the file back to off, so the broken bytes are
+			// removed and new photos are written right after the last good record.
 			return s.w.Truncate(off)
 		}
 
 		// Record the photo in the index. If the same photo appears again later
 		// in the file, this overwrites the older entry, so the newest copy wins.
 		s.idx.Put(
-			index.Key{ID: h.Key, Variant: h.Variant},
-			index.Location{
+			needlemap.Key{ID: h.Key, Variant: h.Variant},
+			needlemap.Location{
 				Offset: off,
 				Size:   h.Size,
 				// The deleted flag is stored in the file, so a deleted photo stays deleted after restart.
@@ -123,8 +134,8 @@ func (s *Store) Save(id uint64, variant uint8, cookie uint32, data []byte) error
 
 	// Step 2: only after the write succeeds, record the photo in the index.
 	s.idx.Put(
-		index.Key{ID: id, Variant: variant},
-		index.Location{Offset: off, Size: uint32(len(data))},
+		needlemap.Key{ID: id, Variant: variant},
+		needlemap.Location{Offset: off, Size: uint32(len(data))},
 	)
 	return nil
 }
@@ -138,7 +149,7 @@ func (s *Store) Get(id uint64, variant uint8) ([]byte, bool, error) {
 	defer s.mu.RUnlock()
 
 	// Look up where the photo is in the index.
-	loc, ok := s.idx.Get(index.Key{ID: id, Variant: variant})
+	loc, ok := s.idx.Get(needlemap.Key{ID: id, Variant: variant})
 
 	// Not in the index, or marked deleted: a normal "not found," not an error.
 	if !ok || loc.Deleted {
@@ -147,11 +158,18 @@ func (s *Store) Get(id uint64, variant uint8) ([]byte, bool, error) {
 
 	// Read the record at its offset. The _ ignores the header,
 	// because this function only needs the data.
-	s.reads.Add(1)     // one photo read
-	s.diskReads.Add(1) // one read operation on the volume file
-	_, data, err := s.r.ReadAt(loc.Offset)
+	s.reads.Add(1)                                       // one photo read
+	s.diskReads.Add(1)                                   // one read operation on the volume file
+	h, data, err := s.r.ReadAtSize(loc.Offset, loc.Size) // header + data in ONE read call
 	if err != nil {
 		return nil, false, err
+	}
+	// Make sure the needle at this offset really is the photo we asked for.
+	// If the map ever pointed at the wrong place, return an error (the frontend
+	// then tries the other replica) instead of serving a different photo.
+	if h.Key != id || h.Variant != variant {
+		return nil, false, fmt.Errorf("needle at offset %d is %d/%d, want %d/%d",
+			loc.Offset, h.Key, h.Variant, id, variant)
 	}
 	return data, true, nil
 }
@@ -165,7 +183,7 @@ func (s *Store) GetWithCookie(id uint64, variant uint8, cookie uint32) ([]byte, 
 	defer s.mu.RUnlock()
 
 	// Find where the photo is. Missing or deleted means not found.
-	loc, ok := s.idx.Get(index.Key{ID: id, Variant: variant})
+	loc, ok := s.idx.Get(needlemap.Key{ID: id, Variant: variant})
 	if !ok || loc.Deleted {
 		return nil, false, nil
 	}
@@ -196,7 +214,7 @@ func (s *Store) Delete(id uint64, variant uint8) (bool, error) {
 	defer s.mu.Unlock()
 
 	// Find the photo. If it's missing or already deleted, there's nothing to do.
-	k := index.Key{ID: id, Variant: variant}
+	k := needlemap.Key{ID: id, Variant: variant}
 	loc, ok := s.idx.Get(k)
 	if !ok || loc.Deleted {
 		return false, nil

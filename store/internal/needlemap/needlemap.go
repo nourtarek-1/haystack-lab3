@@ -1,6 +1,7 @@
-// index.go
-// Package index keeps the table of contents: where each photo is in the volume file.
-package index
+// needlemap.go
+// Package needlemap keeps the table of contents: where each photo is in the volume file.
+// This is the paper's "in-memory mapping" (it lives in RAM, nothing is saved to disk).
+package needlemap
 
 // Key identifies one stored photo at one size.
 // For example, photo 5001's thumbnail is {ID: 5001, Variant: 0}.
@@ -16,24 +17,25 @@ type Location struct {
 	Deleted bool   // true once the photo has been deleted
 }
 
-// Index is the in-memory table of contents.
-type Index struct {
+// Map is the in-memory table of contents.
+// Capital M: it must be exported so the store package can use it.
+type Map struct {
 	entries map[Key]Location
 }
 
-// New creates an empty index.
-func New() *Index {
-	return &Index{entries: make(map[Key]Location)}
+// New creates an empty map.
+func New() *Map {
+	return &Map{entries: make(map[Key]Location)}
 }
 
 // Put records where a photo is stored.
-func (idx *Index) Put(k Key, loc Location) {
+func (idx *Map) Put(k Key, loc Location) {
 	idx.entries[k] = loc
 }
 
 // Get finds where a photo is stored.
 // The second value is false if the photo is unknown.
-func (idx *Index) Get(k Key) (Location, bool) {
+func (idx *Map) Get(k Key) (Location, bool) {
 	loc, ok := idx.entries[k]
 	return loc, ok
 }

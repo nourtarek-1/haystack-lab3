@@ -40,12 +40,12 @@ var (
 
 // Header describes one needle record.
 type Header struct {
-	Key     uint64
-	Variant uint8
-	Flags   uint8
-	Cookie  uint32
-	Size    uint32
-	Sum     uint32
+	Key     uint64 //photo id
+	Variant uint8  // alternate key for different sizes of the same photo
+	Flags   uint8  // 1 = deleted, 0 = alive
+	Cookie  uint32 // random secret used to check requests
+	Size    uint32 // number of image bytes
+	Sum     uint32 // CRC32 to detect damaged bytes
 }
 
 // Takes a Header and payload, and returns the complete record as bytes
@@ -91,7 +91,7 @@ func Encode(h Header, payload []byte) []byte {
 	buf.Write(payload)
 
 	// Return the record as a single byte slice.
-	return buf.Bytes()
+	return buf.Bytes() //writer can append it with one write call.
 }
 
 // takes the first 32 bytes and returns a Header
@@ -149,7 +149,9 @@ func ReadNeedle(r io.Reader) (Header, []byte, error) {
 	// Recompute the CRC32 of the payload and compare it with the stored value.
 	// A mismatch means the image bytes are damaged.
 	if crc32.ChecksumIEEE(payload) != h.Sum {
-		return Header{}, nil, ErrBadChecksum
+		// Return the header too: it was read fine, so the caller still knows the
+		// needle's size and can skip over it instead of stopping.
+		return h, nil, ErrBadChecksum
 	}
 
 	// The header and payload are both intact, so return them.
