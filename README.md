@@ -100,8 +100,8 @@ curl http://localhost:8080/healthz      # ok
 | Request | Response |
 |---|---|
 | `POST /photos` with PNG bytes, `Content-Type: image/png` | `201` and `{"id": "<id>"}` |
-| `GET /photos?ids=1,2,3` (at most 100 ids) | `200` and `{"photos":[{"id","full","thumb"}],"missing":[...]}`: the frontend asks the directory about each id and returns URLs for the photos that exist (step 1 of the lab's request path) |
-| `GET /photos/{id}?size=full` or `?size=thumb` | `200` and WebP bytes (`image/webp`); `404` if unknown or deleted |
+| `GET /photos?ids=1,2,3` (at most 100 ids) | `200` and `{"photos":[{"id","full","thumb"}],"missing":[...]}`: the frontend asks the directory about each id and returns URLs for the photos that exist (step 1 of the lab's request path). Each URL names the photo's stores, as in the paper |
+| `GET /photos/{id}?size=full` or `?size=thumb` | `200` and WebP bytes (`image/webp`); `404` if unknown or deleted. With `&stores=store1,store2` (as in the page URLs) a cache miss reads those stores without asking the directory; unknown store names give `400` |
 | `DELETE /photos/{id}` | `204`; later reads return `404` |
 | `GET /healthz` | `200` when the directory and at least one store answer |
 | `GET /metrics` | Prometheus text, including `haystack_cache_hits_total` and `haystack_cache_misses_total` |
@@ -141,7 +141,8 @@ curl -X POST -H "Content-Type: image/png" --data-binary @photo.png http://localh
 
 # Ask for a page: URLs for the photos that exist, deleted/unknown ids under "missing"
 curl "http://localhost:8080/photos?ids=42,43"
-# {"photos":[{"id":"42","full":"/photos/42?size=full","thumb":"/photos/42?size=thumb"}],"missing":["43"]}
+# {"photos":[{"id":"42","full":"/photos/42?stores=store1%2Cstore2&size=full",
+#              "thumb":"/photos/42?stores=store1%2Cstore2&size=thumb"}],"missing":["43"]}
 
 # Read both sizes; the thumbnail file is much smaller
 curl -o full.webp  "http://localhost:8080/photos/42?size=full"

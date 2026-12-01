@@ -247,7 +247,7 @@ func (s *server) handleGetPage(w http.ResponseWriter, r *http.Request) {
 	}{Photos: []pagePhoto{}, Missing: []string{}}
 
 	for _, id := range ids {
-		_, err := lookupReplicas(r, s.cfg.dirURL, id)
+		replicas, err := lookupReplicas(r, s.cfg.dirURL, id)
 		if errors.Is(err, errNotFound) {
 			page.Missing = append(page.Missing, id)
 			continue
@@ -256,8 +256,10 @@ func (s *server) handleGetPage(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "directory unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		u := "/photos/" + url.PathEscape(id)
-		page.Photos = append(page.Photos, pagePhoto{ID: id, Full: u + "?size=full", Thumb: u + "?size=thumb"})
+		// Like the paper's URLs, these carry the photo's location, so a cache
+		// miss reads from these stores without asking the directory again.
+		u := "/photos/" + url.PathEscape(id) + "?stores=" + url.QueryEscape(strings.Join(replicas, ","))
+		page.Photos = append(page.Photos, pagePhoto{ID: id, Full: u + "&size=full", Thumb: u + "&size=thumb"})
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -299,9 +301,13 @@ func (s *server) handleGetPhoto(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Error retrieving from cache: %v", err)
 	}
 
-	replicas, err := lookupReplicas(r, s.cfg.dirURL, id)
+	stores, err := s.replicasFor(r, id)
 	if errors.Is(err, errNotFound) {
 		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, errBadStores) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if err != nil {
@@ -309,7 +315,7 @@ func (s *server) handleGetPhoto(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := fetchFromStores(r, s.storeURLs(replicas), id, size)
+	data, err := fetchFromStores(r, stores, id, size)
 	if errors.Is(err, errNotFound) {
 		http.NotFound(w, r)
 		return
@@ -325,6 +331,27 @@ func (s *server) handleGetPhoto(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writePhoto(w, data)
+}
+
+var errBadStores = errors.New("?stores= names no known store")
+
+// replicasFor returns the base URLs of the stores holding a photo. A URL from
+// the page endpoint names them in ?stores=, so the directory is not asked
+// again; a bare /photos/{id} falls back to asking the directory. Only names
+// listed in STORES are used, so a client cannot point reads at other hosts.
+func (s *server) replicasFor(r *http.Request, id string) ([]string, error) {
+	if v := r.URL.Query().Get("stores"); v != "" {
+		urls := s.storeURLs(strings.Split(v, ","))
+		if len(urls) == 0 {
+			return nil, errBadStores
+		}
+		return urls, nil
+	}
+	replicas, err := lookupReplicas(r, s.cfg.dirURL, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.storeURLs(replicas), nil
 }
 
 // handleUploadPhoto registers a new photo with the directory and writes it to every store.
