@@ -20,6 +20,7 @@ directory.
 - [Test Grafana](#test-grafana)
 - [Failure test script](#failure-test-script)
 - [Failure tests by hand](#failure-tests-by-hand)
+- [Resource limits](#resource-limits)
 - [Run across two laptops](#run-across-two-laptops)
 - [Unit tests](#unit-tests)
 - [Stop and reset](#stop-and-reset)
@@ -333,6 +334,43 @@ cut off. Reads keep working.
 
 To watch a store rebuild its index: `docker restart store1`, then
 `docker logs store1`.
+
+## Resource limits
+
+The lab allows 4 GB of RAM and 20 GB of disk for the whole system. `docker-compose.yml` enforces this:
+
+| Service | `mem_limit` | Other limit |
+|---|---|---|
+| frontend | 512 MB | `GOMEMLIMIT=400MiB` |
+| directory | 128 MB | `GOMEMLIMIT=100MiB` |
+| store1, store2 | 256 MB each | `GOMEMLIMIT=200MiB` |
+| cache1 | 512 MB | `maxmemory 384mb`, `allkeys-lru` |
+| directory-cache | 128 MB | `maxmemory 64mb`, `allkeys-lru` |
+| directory-db | 512 MB | |
+| prometheus | 256 MB | keeps metrics for 7 days or 1 GB |
+| grafana | 256 MB | |
+| nginx | 64 MB | |
+| **Total** | **2,880 MB** | |
+
+Every service rotates its logs (3 files of 10 MB). `GOMEMLIMIT` makes the Go garbage collector work harder near the limit instead of the container being killed, and the caches evict the least recently used entries when full.
+
+Measured after uploading 3,000 photos (160×120 PNGs) through NGINX and reading both sizes back (0 errors, 30 s):
+
+| | Measured |
+|---|---|
+| RAM, sum of each container's peak | about 360 MB |
+| Store volumes | 108 MB each |
+| PostgreSQL volume | 47 MB |
+| Prometheus data | 3 MB |
+| Container logs | 2 MB |
+| Images | 1.6 GB |
+
+Check it yourself while the system is under load:
+
+```bash
+docker stats
+docker system df -v
+```
 
 ## Run across two laptops
 

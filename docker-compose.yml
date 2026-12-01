@@ -1,3 +1,17 @@
+# Resource budget (limit: 4 GB RAM, 20 GB disk for the whole system).
+# Every service has a mem_limit; together they add up to about 2.9 GB.
+# Go services also get GOMEMLIMIT a bit below their mem_limit, so the garbage
+# collector works harder near the limit instead of the container being killed.
+# Disk is bounded by the cache maxmemory settings, Prometheus retention, and
+# log rotation below; store volumes only grow with photos (compaction shrinks them).
+
+# Rotate container logs: at most 3 files of 10 MB per service.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # Directory: maps photo ids to their store replicas (PostgreSQL + Redis cache).
   directory:
@@ -10,6 +24,7 @@ services:
       # frontend's STORES, so a store can move hosts without changing the directory.
       - STORES=store1,store2
       - CACHE_ADDR=directory-cache:6379
+      - GOMEMLIMIT=100MiB
       # Optional: DATABASE_URL=postgres://user:pass@host:5432/directory to use a
       # Postgres on another host instead of the directory-db container.
     restart: on-failure
@@ -25,8 +40,10 @@ services:
         condition: service_healthy
       directory-cache:
         condition: service_healthy
+    mem_limit: 128m
+    logging: *default-logging
 
-  # Public entry point for now; NGINX will take over port 8080 later.
+  # Go front end. Not published: clients reach it through NGINX on port 8080.
   frontend:
     build: ./frontend
     container_name: frontend
@@ -39,6 +56,8 @@ services:
       # laptop, point its URL there, e.g. store2=http://192.168.1.20:8080
       - STORES=store1=http://store1:8080,store2=http://store2:8080
       - CACHE_TTL=10m
+      # Decoding and resizing uploads (up to 10 MB) needs the most memory.
+      - GOMEMLIMIT=400MiB
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
       interval: 3s
@@ -49,22 +68,31 @@ services:
         condition: service_healthy
       directory:
         condition: service_healthy
+    mem_limit: 512m
+    logging: *default-logging
 
+  # Photo cache. When full, it evicts the least recently used photos instead
+  # of refusing writes.
   cache1:
     image: valkey/valkey:8-alpine
     container_name: cache1
+    command: ["valkey-server", "--maxmemory", "384mb", "--maxmemory-policy", "allkeys-lru"]
     networks:
       - haystack_net
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 3s
       retries: 10
+    mem_limit: 512m
+    logging: *default-logging
 
   # Photo stores: append-only volume file on each store's own Docker volume,
   # so data survives restarts.
   store1:
     build: ./store
     container_name: store1
+    environment:
+      - GOMEMLIMIT=200MiB
     volumes:
       - store1_data:/data
     networks:
@@ -73,10 +101,14 @@ services:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
       interval: 3s
       retries: 10
+    mem_limit: 256m
+    logging: *default-logging
 
   store2:
     build: ./store
     container_name: store2
+    environment:
+      - GOMEMLIMIT=200MiB
     volumes:
       - store2_data:/data
     networks:
@@ -85,6 +117,8 @@ services:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
       interval: 3s
       retries: 10
+    mem_limit: 256m
+    logging: *default-logging
 
   directory-db:
     image: postgres:16
@@ -100,10 +134,14 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    mem_limit: 512m
+    logging: *default-logging
 
+  # Directory cache. Lookup records are tiny; 64 MB holds far more than needed.
   directory-cache:
     image: redis:7
     container_name: directory-cache
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
     networks:
       - haystack_net
     healthcheck:
@@ -111,17 +149,26 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    mem_limit: 128m
+    logging: *default-logging
 
   # Monitoring: Prometheus scrapes /metrics from the frontend and stores every 5 s
   # (see prometheus/readme); Grafana draws the provisioned Haystack dashboard.
+  # Metrics are kept for 7 days or 1 GB, whichever is reached first.
   prometheus:
     image: prom/prometheus:v2.55.1
     container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports: ["9090:9090"]
     networks: [haystack_net]
     mem_limit: 256m
+    logging: *default-logging
 
   grafana:
     image: grafana/grafana:11.3.0
@@ -135,6 +182,7 @@ services:
     networks: [haystack_net]
     depends_on: [prometheus]
     mem_limit: 256m
+    logging: *default-logging
 
   nginx:
     image: nginx:1.27-alpine
@@ -151,6 +199,7 @@ services:
       interval: 3s
       retries: 10
     mem_limit: 64m
+    logging: *default-logging
 
 volumes:
   directory-db-data:
